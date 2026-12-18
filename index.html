@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>px_catch_account · 管理台</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script>
+  /* 首屏前先套用已保存的主题，避免刷新闪一下 */
+  (function () {
+    try {
+      if (localStorage.getItem('pxb_theme') === 'dark') document.documentElement.setAttribute('data-theme', 'dark');
+      else document.documentElement.setAttribute('data-theme', 'light');
+    } catch (e) {}
+  })();
+</script>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-logo">蟹</div>
+      <div>
+        <div class="brand-name">px_catch_account</div>
+        <div class="brand-sub">Admin Console</div>
+      </div>
+    </div>
+    <nav class="nav" id="nav"></nav>
+    <div class="sidebar-foot" id="sideFoot"></div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar" id="topbar"></header>
+    <div class="content">
+      <div class="content-inner" id="content"></div>
+    </div>
+  </div>
+</div>
+
+<div class="toasts" id="toasts"></div>
+
+<script src="assets/core.js"></script>
+<script src="assets/mock.js"></script>
+<script src="assets/views.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>
