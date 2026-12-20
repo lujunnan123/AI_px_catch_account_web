@@ -38,6 +38,8 @@ AI_px_catch_account_web/
 ├─ vite.config.js             开发/预览端口、base、构建配置
 ├─ package.json               scripts 与依赖
 ├─ start.bat                  Windows 一键启动（npm install + npm run dev）
+├─ scripts/stub-api.py        连通性测试用假后端（形状同 pxb7/server/app.py，不碰平台）
+├─ deploy/                    Linux 上线资料：DEPLOY.md（完整步骤）、nginx-pxb7.conf、pxb7-runner.service
 ├─ src/
 │  ├─ main.js                 createApp + Pinia + Router、启动前恢复 API 基址/主题、订阅状态持久化、探测后端
 │  ├─ App.vue                 布局壳：侧边栏导航 / 顶栏（状态胶囊、主题切换、时钟）/ 路由出口 / Toast + Modal 宿主；2s tick
@@ -99,9 +101,14 @@ AI_px_catch_account_web/
 ## API 适配 / 离线 Mock
 
 - `src/lib/core.js`：`http(method, path, body)`、`probe()`（`GET /api/status`，成功即视为后端在线；`api` 响应式对象记录 `online/lastProbe/probing`），`apiBaseGet/apiBaseSet`。
-- `store.runAction(action, payload)` 优先真实后端，未连接或接口不存在时降级到 `src/lib/mock.js` 的 `mockActions`（带 160–400ms 模拟延迟，返回 `{ ok, msg, data? }`）。
-- 真实接口：`GET /api/status`（每 2 秒 tick 时同步 rounds/hits/orders/paid/errors/latency/paused/running）、`POST /api/pause`、`POST /api/resume`、`POST /api/order/{pid}`、`POST /api/pay/{oid}`。
-- 离线时 `store.tick()` 每 2 秒轻量推进 rounds / p50 / latency 等模拟实时数据。
+- `store.runAction(action, payload)` 优先真实后端，未连接时降级到 `src/lib/mock.js` 的 `mockActions`（带 160–400ms 模拟延迟，返回 `{ ok, msg, data? }`）。
+- **真实接口**：
+  - `GET /api/status` —— 每 2 秒 tick 同步 `rounds / hits / seen / paid / errors / orders_count / last_round_ms / paused / running / latency{p50,p95,slots,sessions} / proxy_pool`
+  - `POST /api/pause`、`POST /api/resume`、`POST /api/monitor/start`、`POST /api/monitor/stop` —— 监控控制（真改 runner 的 paused/running，watcher 循环据此暂停）
+  - `GET /api/config`、`POST /api/config` —— 读写服务器 `config.yaml`（深合并；保存后多数参数需重启 runner 生效；启动带 `--dry-run` 时运行期强制 dry_run=true 不被覆盖）
+  - `POST /api/order/{pid}`、`POST /api/pay/{oid}`（订单流水「支付」按钮）
+- `store.loadConfig()` / `store.saveConfig()`：连上后端后自动读服务器配置进页面；监控页「💾 保存配置」会 POST 回服务器并写回 config.yaml（离线时只存浏览器 localStorage）。
+- 离线时 `store.tick()` 每 2 秒轻量推进 rounds / p50 / latency 等模拟实时数据；**估价/价目表、账号与登录、钉钉设置、模拟下单、预热会话池、probe 等目前仍是本地 Mock**。
 
 ## 组件与开发约定
 
@@ -133,3 +140,56 @@ AI_px_catch_account_web/
 - 下单 / 支付宝 ← `_tab_order`、`_tab_alipay`（赛马预热组、收银台与账号、模拟下单取链接按钮文案）
 - 账号与登录 ← `_tab_login`（`cb_login_pool`、`cb_login_skip`、`cb_warm_enabled`、`sp_login_timeout`、各按钮）
 - 钉钉 ← `_tab_dingtalk`（成功推送 / 失败推送两组；发送记录与自定义内容按需求未保留）
+
+## 连通性测试（前端 ↔ runner API）
+
+> 前端只通过 HTTP 连 runner 起的 FastAPI（默认 `http://127.0.0.1:8770`）；桌面 GUI（`studio.py`）是本地窗口程序，不提供 HTTP。GUI 与 runner 通过 `config.yaml` / `data/` 共享配置，测试对象应是 runner API。
+>
+> `vite.config.js` 已配置 `/api` 代理（dev 8123 / preview 4173 → `127.0.0.1:8770`）。页面「设置 → 后端 API 基址」保持**留空**才会走同源代理；之前填过地址要先清空保存。
+
+### 第 1 步：假后端验证「页面 → 代理 → API」（不碰平台、不下单）
+
+```powershell
+# 终端 A：起一个假后端（形状照 pxb7/server/app.py 的 /api/status）
+cd D:\Allprojects\AI_px_catch_account_web
+python scripts\stub-api.py
+
+# 终端 B：启动前端
+npm run dev
+
+# 终端 C：验证
+curl.exe -s http://127.0.0.1:8770/api/status
+curl.exe -s http://127.0.0.1:8123/api/status   # 走 Vite 代理，应返回同一份 JSON
+```
+
+打开 http://127.0.0.1:8123/#/overview：
+- 顶栏应显示「后端已连接」；点「暂停监控 / 恢复监控」，再 `curl http://127.0.0.1:8123/api/status` 看 `paused` 跟着变
+- 浏览器控制台执行 `await fetch('/api/status').then(r => r.json())` 能拿到 JSON
+
+### 第 2 步：换成真实 runner（先只读）
+
+```powershell
+# 终端 A（先停掉假后端）
+cd D:\Allprojects\AI_px_catch_account
+.\.venv\Scripts\python.exe -m pxb7.runner --config config.yaml --dry-run --headless
+```
+
+- 启动日志出现 `核单台: http://127.0.0.1:8770` 后，刷新前端页面；顶栏应变成「后端已连接」
+- `curl.exe -s http://127.0.0.1:8770/api/status` 返回 JSON，`rounds` 会随轮询增长
+- 页面上暂停 / 恢复监控 → 再 curl 看 `paused` 是否同步
+- 测试完 `Ctrl+C` 停掉 runner
+
+### 第 3 步：核对字段契约（已对齐）
+
+`GET /api/status` 现包含：`rounds / hits / seen / paid / errors / orders_count（锁单数）/ last_round_ms / paused / running / latency{p50,p95,slots,sessions} / proxy_pool{...}`；前端 tick 已全部按这些字段同步（`orders` 仍是最近 80 单的列表，旧后端没有 `orders_count` 时前端用 `orders.length` 兜底）。
+
+监控控制：`POST /api/pause`、`POST /api/resume`、`POST /api/monitor/start`、`POST /api/monitor/stop`（watcher 循环 `if board.paused or not board.running: sleep`）。
+配置读写：`GET /api/config` 读磁盘 `config.yaml`；`POST /api/config` 深合并写回并更新运行时 cfg（启动带 `--dry-run` 时运行期强制 `dry_run=true`）。保存后在监控页点「↻ 读取服务器」可核对；多数参数需 `systemctl restart pxb7-runner` 生效。
+
+### 第 4 步：上线前注意
+
+- 云端没有桌面 GUI（`--headless`）；`server.host` 保持 `127.0.0.1` 放反向代理后面
+- 生产建议 nginx 同源托管 `dist/` + `location /api { proxy_pass http://127.0.0.1:8770; }`
+- 已真实对接：状态轮询、暂停 / 恢复 / 启动 / 停止监控、配置读写、订单支付（`POST /api/pay/{oid}`）、手动下单（`POST /api/order/{pid}`，页面暂无入口）
+- 仍为本地 Mock：估价 / 价目表、账号与登录、钉钉设置与测试、模拟下单取链接、一键完整链路、预热会话池、probe、订单流水列表（本地种子数据）
+- `/api/*` 目前无鉴权，`/api/pay/{oid}` 是真扣款接口，上公网前必须加鉴权 / 内网限制

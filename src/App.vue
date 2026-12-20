@@ -62,7 +62,7 @@ watch(
           :key="r.name"
           :to="r.path"
           class="nav-item"
-          :class="{ active: route.name === r.name }"
+          :class="{ active: route.name === r.name, 'nav-bottom': r.meta.bottom }"
         >
           <span class="ico">{{ r.meta.icon }}</span>
           <span class="lbl">{{ r.meta.label }}</span>

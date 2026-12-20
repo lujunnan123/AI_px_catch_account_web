@@ -5,7 +5,7 @@
    ============================================================ */
 import { defineStore } from 'pinia'
 import { hydrate, defaultPricebook, runMock } from '../lib/mock.js'
-import { api, http, saveStore, toast, debounce } from '../lib/core.js'
+import { api, http, saveStore, toast, debounce, deepMerge } from '../lib/core.js'
 
 const schedulePersist = debounce(function (store) {
   saveStore({ savedAt: Date.now(), state: store.snapshot() })
@@ -78,9 +78,19 @@ export const useAppStore = defineStore('app', {
     },
     async runAction(action, payload = {}) {
       try {
-        if (api.online && (action === 'pause' || action === 'resume')) {
-          const r = await this.callApi('POST', '/api/' + action, {})
-          if (r) return { ok: true, msg: '操作成功' }
+        // 线上：监控控制类动作直接打后端（pause/resume 之外，start/stop 也走真实接口）
+        const apiMap = {
+          pause: ['POST', '/api/pause', '监控已暂停'],
+          resume: ['POST', '/api/resume', '监控已恢复'],
+          start_monitor: ['POST', '/api/monitor/start', '监控已启动'],
+          stop_monitor: ['POST', '/api/monitor/stop', '监控已停止']
+        }
+        if (apiMap[action] && api.online) {
+          const r = await this.callApi(apiMap[action][0], apiMap[action][1], {})
+          if (r && typeof r === 'object') {
+            return Object.assign({ ok: r.ok !== false }, r, { msg: r.msg || apiMap[action][2] })
+          }
+          return { ok: false, msg: '后端未响应：' + action }
         }
         if (action === 'manual_order') {
           const r = await this.callApi('POST', '/api/order/' + encodeURIComponent(payload.pid))
@@ -112,30 +122,63 @@ export const useAppStore = defineStore('app', {
     /* ---------------- 监控 ---------------- */
     async startMonitor() {
       const r = await this.runAction('start_monitor')
-      this.runtime.running = true
-      this.runtime.paused = false
+      if (r.ok !== false) {
+        this.runtime.running = true
+        this.runtime.paused = false
+      }
       return this.afterAction(r)
     },
     async pauseMonitor() {
       const r = await this.runAction('pause')
-      this.runtime.paused = true
+      if (r.ok !== false) this.runtime.paused = true
       return this.afterAction(r)
     },
     async resumeMonitor() {
       const r = await this.runAction('resume')
-      this.runtime.paused = false
-      this.runtime.running = true
+      if (r.ok !== false) {
+        this.runtime.paused = false
+        this.runtime.running = true
+      }
       return this.afterAction(r)
     },
     async stopMonitor() {
       const r = await this.runAction('stop_monitor')
-      this.runtime.running = false
-      this.runtime.paused = true
+      if (r.ok !== false) {
+        this.runtime.running = false
+        this.runtime.paused = true
+      }
       return this.afterAction(r)
     },
-    saveConfig() {
+
+    /* ---------------- 配置读写（线上从服务器 config.yaml 读 / 写回） ---------------- */
+    async loadConfig() {
+      if (!api.online) return false
+      const j = await this.callApi('GET', '/api/config')
+      if (!j || typeof j !== 'object' || Array.isArray(j)) return false
+      this.config = deepMerge(this.config, j)
+      this.persist()
+      return true
+    },
+    async saveConfig() {
       this.persistNow()
-      toast('配置已保存到本地', 'ok')
+      if (!api.online) {
+        toast('配置已保存到本地（离线模式，服务器未连接）', 'ok')
+        return { ok: true, local: true }
+      }
+      const body = JSON.parse(JSON.stringify(this.config))
+      const r = await this.callApi('POST', '/api/config', body)
+      if (!r || r.ok === false) {
+        toast('保存到服务器失败（仅保存到本地）', 'bad', 3500)
+        return { ok: false }
+      }
+      if (r.config && typeof r.config === 'object' && !Array.isArray(r.config)) {
+        this.config = deepMerge(this.config, r.config)
+      }
+      const msg = r.msg || '配置已保存到服务器'
+      this.addLog('info', msg)
+      toast(msg, 'ok', 3500)
+      this.persist()
+      return r
     },
 
     /* ---------------- 模拟下单（页面里先弹确认） ---------------- */
@@ -293,17 +336,33 @@ export const useAppStore = defineStore('app', {
             if (!j || typeof j !== 'object') return
             if (typeof j.rounds === 'number') rt.rounds = j.rounds
             if (typeof j.hits === 'number') rt.hits = j.hits
-            if (typeof j.orders === 'number') rt.orders = j.orders
+            if (typeof j.seen === 'number') rt.seen = j.seen
             if (typeof j.paid === 'number') rt.paid = j.paid
             if (typeof j.errors === 'number') rt.errors = j.errors
+            // 锁单数：新后端给 orders_count；兼容旧后端（orders 是最后 80 单的列表）
+            if (typeof j.orders_count === 'number') rt.orders = j.orders_count
+            else if (typeof j.orders === 'number') rt.orders = j.orders
+            else if (Array.isArray(j.orders)) rt.orders = j.orders.length
+            if (typeof j.last_round_ms === 'number') rt.roundMs = j.last_round_ms
+            else if (typeof j.roundMs === 'number') rt.roundMs = j.roundMs
             if (j.latency && typeof j.latency.p50 === 'number') {
               rt.p50 = j.latency.p50
-              rt.p95 = j.latency.p95 || rt.p95
+              rt.p95 = typeof j.latency.p95 === 'number' ? j.latency.p95 : rt.p95
+              if (typeof j.latency.slots === 'number') rt.slots = j.latency.slots
+              if (typeof j.latency.sessions === 'number') rt.sessions = j.latency.sessions
               rt.latency.push(rt.p50)
               if (rt.latency.length > 60) rt.latency.shift()
             }
+            if (j.proxy_pool && typeof j.proxy_pool === 'object') {
+              rt.proxyPool = {
+                size: j.proxy_pool.size || 0,
+                fastestMs: j.proxy_pool.fastest_ms || j.proxy_pool.fastestMs || 0,
+                stats: j.proxy_pool.stats || (rt.proxyPool && rt.proxyPool.stats) || { ok: 0, fail: 0 }
+              }
+            }
             if (typeof j.paused === 'boolean') rt.paused = j.paused
             if (typeof j.running === 'boolean') rt.running = j.running
+            else if (!('running' in j)) rt.running = true
           })
           .catch(function () {})
       } else if (rt.running && !rt.paused) {

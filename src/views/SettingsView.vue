@@ -13,6 +13,7 @@ const curTheme = ref(getTheme())
 
 async function probeApi() {
   const ok = await probe()
+  if (ok) await store.loadConfig()
   toast(ok ? '已连接后端' : '未发现后端，继续离线演示', ok ? 'ok' : 'warn')
 }
 async function saveApiBase() {
@@ -23,7 +24,8 @@ async function saveApiBase() {
   } catch (e) {
     /* ignore */
   }
-  await probe()
+  const ok = await probe()
+  if (ok) await store.loadConfig()
   toast('接口基址已保存', 'ok')
 }
 function exportConfig() {

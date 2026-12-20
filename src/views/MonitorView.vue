@@ -1,8 +1,8 @@
 <script setup>
-import { computed, watch } from 'vue'
+import { computed, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '../stores/app.js'
-import { fmtMoney, fmtNum, fmtTime } from '../lib/core.js'
+import { api, fmtMoney, fmtNum, fmtTime, toast } from '../lib/core.js'
 import PageHead from '../components/PageHead.vue'
 import StatCard from '../components/StatCard.vue'
 import FormField from '../components/FormField.vue'
@@ -129,6 +129,15 @@ function clearEvents() {
   store.events.length = 0
   store.persist()
 }
+
+/* 进入监控页时，如果已连上后端就把服务器 config.yaml 读进来 */
+onMounted(async function () {
+  if (api.online) await store.loadConfig()
+})
+async function reloadConfig() {
+  const ok = await store.loadConfig()
+  toast(ok ? '已从服务器读取配置' : '未连接服务器，保留本地配置', ok ? 'ok' : 'warn')
+}
 </script>
 
 <template>
@@ -146,6 +155,7 @@ function clearEvents() {
         <div class="card-head">
           <h3>监控参数</h3>
           <div class="spacer"></div>
+          <button class="btn ghost sm" title="从服务器 config.yaml 重新读取" @click="reloadConfig">↻ 读取服务器</button>
           <button class="btn ghost sm" @click="store.saveConfig()">💾 保存配置</button>
         </div>
         <div class="card-body">

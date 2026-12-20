@@ -31,5 +31,7 @@ store.$subscribe(
 
 app.mount('#app')
 
-// 探测真实后端（失败自动降级离线 Mock）
-probe()
+// 探测真实后端（失败自动降级离线 Mock）；连上后把服务器 config.yaml 读进页面
+probe().then(function (ok) {
+  if (ok) store.loadConfig()
+})

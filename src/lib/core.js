@@ -54,6 +54,21 @@ export function uid() {
 export function deepClone(o) {
   return JSON.parse(JSON.stringify(o))
 }
+/* 深合并：对象递归合并，数组 / 标量直接覆盖（服务器 config 覆盖本地默认值） */
+export function deepMerge(base, over) {
+  if (over === undefined) return base
+  if (base === null || typeof base !== 'object' || Array.isArray(base)) return over
+  if (over === null || typeof over !== 'object' || Array.isArray(over)) return over
+  const out = {}
+  Object.keys(base).forEach(function (k) {
+    out[k] = base[k]
+  })
+  Object.keys(over).forEach(function (k) {
+    if (over[k] === undefined) return
+    out[k] = Object.prototype.hasOwnProperty.call(base, k) ? deepMerge(base[k], over[k]) : over[k]
+  })
+  return out
+}
 export function pick(obj, path, def) {
   let cur = obj
   const parts = String(path).split('.')

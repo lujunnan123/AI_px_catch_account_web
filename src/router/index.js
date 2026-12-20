@@ -9,7 +9,8 @@ export const NAV = [
   { path: '/accounts', name: 'accounts', component: () => import('../views/AccountsView.vue'), meta: { label: '账号与登录', icon: '☺', desc: '账号池与批量登录' } },
   { path: '/dingtalk', name: 'dingtalk', component: () => import('../views/DingtalkView.vue'), meta: { label: '钉钉', icon: '✉', desc: '通知机器人' } },
   { path: '/logs', name: 'logs', component: () => import('../views/LogsView.vue'), meta: { label: '日志', icon: '≡', desc: '实时输出' } },
-  { path: '/settings', name: 'settings', component: () => import('../views/SettingsView.vue'), meta: { label: '设置', icon: '⚙', desc: '服务与数据' } }
+  { path: '/settings', name: 'settings', component: () => import('../views/SettingsView.vue'), meta: { label: '设置', icon: '⚙', desc: '服务与数据' } },
+  { path: '/review', name: 'review', component: () => import('../views/ReviewView.vue'), meta: { label: '抢号核单', icon: '☑', desc: '交易跟进与统计分析', bottom: true } }
 ]
 
 const router = createRouter({
