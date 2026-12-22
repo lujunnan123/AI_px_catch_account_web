@@ -6,11 +6,13 @@ import { api, fmtMoney, fmtNum, fmtTime, toast } from '../lib/core.js'
 import PageHead from '../components/PageHead.vue'
 import StatCard from '../components/StatCard.vue'
 import FormField from '../components/FormField.vue'
+import MoneyInput from '../components/MoneyInput.vue'
 import SwitchRow from '../components/SwitchRow.vue'
 
 const store = useAppStore()
 const router = useRouter()
 const rt = store.runtime
+const invalidPrices = computed(() => Number(store.config.target.price_min) > Number(store.config.target.price_max))
 
 /* 代理提取 URL → IP 时效（秒）。移植自 pxb7/net/proxypool.py::ttl_from_api：
    只有 time 参数按「分钟」解释（time=30 → 1800s），其它参数名按秒。 */
@@ -41,16 +43,6 @@ function ttlFromApi(apiUrl) {
   }
   return null
 }
-
-/* 时间窗口：界面单位分钟 ↔ 配置单位秒 */
-const winMin = computed({
-  get: function () {
-    return Math.max(1, Math.round((Number(store.config.target.fresh_window_sec) || 300) / 60))
-  },
-  set: function (v) {
-    store.config.target.fresh_window_sec = Number(v) * 60
-  }
-})
 
 /* 登录区：ANY 在配置里存成空串（与原程序 GUI 一致） */
 const LOGIN_FILTERS = ['ANY', 'QQ', '微信', 'STEAM']
@@ -149,49 +141,54 @@ async function reloadConfig() {
       <button class="btn danger" @click="store.stopMonitor()">■ 停止</button>
     </PageHead>
 
-    <div class="grid cols-2">
-      <!-- 监控参数 —— 字段照搬桌面端 studio.py::_tab_monitor 的「监控参数」组 -->
-      <div class="card">
+    <div class="grid cols-2 monitor-panels">
+      <form class="card monitor-params" @submit.prevent="!invalidPrices && store.saveConfig()">
         <div class="card-head">
           <h3>监控参数</h3>
           <div class="spacer"></div>
-          <button class="btn ghost sm" title="从服务器 config.yaml 重新读取" @click="reloadConfig">↻ 读取服务器</button>
-          <button class="btn ghost sm" @click="store.saveConfig()">💾 保存配置</button>
+          <button type="button" class="btn ghost sm" title="从服务器 config.yaml 重新读取" @click="reloadConfig">↻ 读取服务器</button>
+          <button type="submit" class="btn ghost sm" :disabled="invalidPrices">💾 保存配置</button>
         </div>
-        <div class="card-body">
-          <div class="form-grid">
-            <FormField label="gameId">
-              <input class="input mono" type="number" min="1" max="999999" v-model.number="store.config.target.game_id" />
-            </FormField>
-            <FormField label="价格上限 ¥">
-              <input class="input mono" type="number" min="0" max="10000000" v-model.number="store.config.target.price_max" />
-            </FormField>
-            <FormField label="时间窗口" hint="单位：分钟">
-              <input class="input mono" type="number" min="1" max="1440" step="1" v-model.number="winMin" />
-            </FormField>
-            <FormField label="登录区">
-              <select class="select" v-model="loginFilter">
-                <option v-for="o in LOGIN_FILTERS" :key="o" :value="o">{{ o }}</option>
-              </select>
-            </FormField>
-            <FormField label="轮询间隔" hint="单位：ms">
-              <input class="input mono" type="number" min="200" max="60000" v-model.number="store.config.poll.interval_ms" />
-            </FormField>
-            <FormField label="每页条数">
-              <input class="input mono" type="number" min="1" max="30" v-model.number="store.config.poll.page_size" />
-            </FormField>
-            <FormField label="L3 每几轮翻一次" hint="单位：轮（仅不限量套餐生效：1=每轮都翻；10=每 10 轮翻一次，省采样抓新货）">
-              <input class="input mono" type="number" min="1" max="100" v-model.number="store.config.poll.unlimited.l3_every_n_rounds" />
-            </FormField>
-            <FormField label="只显示上架" hint="单位：分钟（0 = 不限，调试用：只把最近 N 分钟内的号显示在下面）">
-              <input class="input mono" type="number" min="0" max="240" v-model.number="store.config.poll.list_window_minutes" />
-            </FormField>
+        <div class="card-body param-grid">
+          <label for="game-id">游戏ID</label>
+          <input id="game-id" class="input mono" type="number" required min="1" max="999999" v-model.number="store.config.target.game_id" />
+          <label for="login-filter">登录区</label>
+          <select id="login-filter" class="select" v-model="loginFilter">
+            <option v-for="o in LOGIN_FILTERS" :key="o" :value="o">{{ o }}</option>
+          </select>
+
+          <label for="price-min">价格下限 ¥</label>
+          <MoneyInput id="price-min" v-model="store.config.target.price_min" />
+          <label for="price-max">价格上限 ¥</label>
+          <MoneyInput id="price-max" v-model="store.config.target.price_max" :aria-invalid="invalidPrices" />
+          <div v-if="invalidPrices" class="price-error" role="alert">价格上限不能低于价格下限</div>
+
+          <label for="interval">轮询间隔</label>
+          <div class="input with-unit">
+            <input id="interval" class="mono" type="number" required min="200" max="60000" v-model.number="store.config.poll.interval_ms" />
+            <span>ms</span>
           </div>
-          <div class="divider"></div>
-          <SwitchRow v-model="store.config.order.auto_from_hit" title="命中即自动下单（利润 > 0）" desc="利润为正就抢；赛马池必须已预热" />
-          <div class="hintline">注：保存时 轮询间隔 / 每页条数 / 会话数 / IP 有效期 会同步写入 browser 与 interleave 两段。</div>
+          <label for="page-size">每页条数</label>
+          <input id="page-size" class="input mono" type="number" required min="1" max="30" v-model.number="store.config.poll.page_size" />
+
+          <label for="l3-rounds">L3 每几轮翻一次<span>（不限量模式）</span></label>
+          <div class="input with-unit">
+            <input id="l3-rounds" class="mono" type="number" required min="1" max="100" v-model.number="store.config.poll.unlimited.l3_every_n_rounds" />
+            <span>轮</span>
+          </div>
+          <label for="list-window">只显示上架</label>
+          <div class="input with-unit" title="只显示最近 N 分钟内的上架记录，0 为不限">
+            <input id="list-window" class="mono" type="number" required min="0" max="240" v-model.number="store.config.poll.list_window_minutes" />
+            <span>分钟</span>
+          </div>
+
+          <label for="min-profit">下单利润金额 ¥</label>
+          <MoneyInput id="min-profit" v-model="store.config.order.min_profit" aria-describedby="profit-hint" />
+          <div id="profit-hint" class="profit-hint dim">
+            预估利润须大于此金额。<span class="nowrap">是否下单由<router-link to="/order">「下单支付」</router-link>页控制。</span>
+          </div>
         </div>
-      </div>
+      </form>
 
       <!-- 代理池与统计 —— 字段与选项严格照搬桌面端 studio.py 的「代理池」组 + 「统计」组 -->
       <div class="card">
@@ -302,3 +299,31 @@ async function reloadConfig() {
     </div>
   </div>
 </template>
+
+<style scoped>
+.grid.monitor-panels { grid-template-columns: minmax(0, 1fr); align-items: start; }
+@media (min-width: 1200px) {
+  .grid.monitor-panels { grid-template-columns: minmax(0, 1.25fr) minmax(450px, 1fr); }
+}
+.monitor-params { container-type: inline-size; }
+.param-grid {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  font-size: 12px;
+}
+.param-grid label span, .with-unit span { color: var(--dim); white-space: nowrap; }
+.with-unit { display: flex; gap: 6px; align-items: center; }
+.with-unit input { min-width: 0; flex: 1; padding: 0; background: transparent; border: 0; outline: none; }
+.with-unit:focus-within { border-color: var(--acc); box-shadow: 0 0 0 3px var(--chart-grid); }
+.profit-hint { grid-column: span 2; }
+.price-error { grid-column: 1 / -1; color: var(--bad); }
+@container (max-width: 680px) {
+  .param-grid { gap: 10px 8px; }
+  .param-grid label span { display: block; font-size: 11px; }
+}
+@container (max-width: 450px) {
+  .param-grid { grid-template-columns: max-content minmax(0, 1fr); }
+}
+</style>

@@ -25,14 +25,14 @@ export function defaultConfig() {
       pause_after_success_sec: 300, use_proxy: true, fetch_mode: 'browser',
       browser: { interval_ms: 1400, sessions: 2, page_size: 16, build_timeout_sec: 50, ttl_sec: 60 },
       interleave: { interval_ms: 1400, sessions: 1, page_size: 16, build_timeout_sec: 25, ttl_sec: 60 },
-      unlimited: { l3_every_n_rounds: 10 }
+      unlimited: { l3_every_n_rounds: 30 }
     },
     order: {
       channel: 'api', race_accounts: 3, retry_per_account: 2, retry_delay_ms: 120,
       ui_timeout_ms: 25000, dry_run: false, confirm: true, indemnity: false,
       indemnity_free: true, sim_cooldown_days: 1, tra10067_lock_minutes: 45,
       retry_on_risk_ms: 5000, submit_burst: 1, submit_burst_ms: 1500,
-      auto_from_hit: true, think_ms: [200, 500]
+      auto_from_hit: true, min_profit: 0, think_ms: [200, 500]
     },
     pay: {
       mode: 'profile_replay', user_data_dir: './data/alipay_profile',
@@ -321,7 +321,7 @@ export function hydrate() {
     const mk = pc.fetch_mode === 'http' || pc.fetch_mode === 'interleave' ? 'interleave' : 'browser'
     if (!pc.browser) pc.browser = {}
     if (!pc.interleave) pc.interleave = {}
-    if (!pc.unlimited) pc.unlimited = { l3_every_n_rounds: 10 }
+    if (!pc.unlimited) pc.unlimited = { l3_every_n_rounds: 30 }
     const ss = (pc[mk] && pc[mk].sessions) || pp.sessions || 3
     const tt = (pc[mk] && pc[mk].ttl_sec) || pp.ttl_sec || 0
     pp.sessions = ss

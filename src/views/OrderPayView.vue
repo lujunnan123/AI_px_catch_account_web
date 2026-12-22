@@ -189,6 +189,8 @@ function exportOrders() {
         </div>
         <div class="divider"></div>
         <SwitchRow v-model="cfg.race.enabled" title="启用赛马" />
+        <SwitchRow v-model="store.config.order.auto_from_hit" title="命中即自动下单"
+          desc="下单利润金额在「监控」页设置，赛马池需提前预热" />
         <div class="hintline mt-2">默认参数（固定开启，不提供勾选框）：每号独立代理 · 包赔优先免费 · 首个成功即停</div>
       </div>
     </div>

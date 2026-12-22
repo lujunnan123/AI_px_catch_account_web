@@ -16,6 +16,7 @@ cfg = {
     "target": {
         "game_id": "10371",
         "game_name": "三角洲行动",
+        "price_min": 0,
         "price_max": 800,
         "fresh_window_sec": 300,
         "login_filter": "QQ",
@@ -28,7 +29,7 @@ cfg = {
         "list_window_minutes": 5,
         "unlimited": {"l3_every_n_rounds": 30},
     },
-    "order": {"auto_from_hit": True, "dry_run": True},
+    "order": {"auto_from_hit": True, "min_profit": 0, "dry_run": True},
     "proxy": {"pool": {"api": "http://stub.example/api?time=1", "sessions": 2, "ttl_sec": 60}},
     "race": {
         "enabled": True,
