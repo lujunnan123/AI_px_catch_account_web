@@ -1,12 +1,12 @@
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useReviewStore } from '../stores/review.js'
 import { download, fmtDateTime, fmtTime, toast } from '../lib/core.js'
 import { dateRange, dayKey, periods, reviewCsv, statuses, summarize } from '../lib/review.js'
 import ReviewStats from '../components/ReviewStats.vue'
 
 const store = useReviewStore()
-const game = ref('三角洲行动')
+const game = ref('全部')
 const platform = ref('全部')
 const type = ref('全部类型')
 const status = ref('')
@@ -25,9 +25,29 @@ const actions = [
   { label: '交易中', status: '交易中', cls: '' },
   { label: '未成交', status: '未成交', cls: 'danger' }
 ]
-const operators = computed(() => [...new Set(store.records.map(row => row.operator).filter(Boolean))])
+const operators = computed(function () {
+  if (store.backend && store.loaded) return (store.operators || []).slice()
+  const out = (store.operators || []).slice()
+  store.records.forEach(function (row) {
+    if (row.operator && out.indexOf(row.operator) < 0) out.push(row.operator)
+  })
+  return out
+})
+const games = computed(function () {
+  const names = [...new Set(store.records.map(row => row.game).filter(Boolean))]
+  return ['全部', ...(names.length ? names : ['三角洲行动'])]
+})
 const byGame = computed(() => store.records.filter(row => game.value === '全部' || row.game === game.value))
 const badRange = computed(() => start.value && end.value && start.value > end.value)
+
+let syncTimer = null
+onMounted(async function () {
+  await store.sync()
+  syncTimer = setInterval(function () { store.sync() }, 3000)
+})
+onUnmounted(function () {
+  if (syncTimer) clearInterval(syncTimer)
+})
 
 function setPeriod(p) {
   const [a, b] = dateRange(p, new Date())
@@ -46,7 +66,7 @@ const matching = computed(() => {
     const day = dayKey(row.time)
     if ((start.value && day < start.value) || (end.value && day > end.value)) return false
     if (name && !row.operator.toLowerCase().includes(name)) return false
-    return !text || [row.account, row.product, row.qq, row.note].some(v => v.toLowerCase().includes(text))
+    return !text || [row.account, row.product, row.qq, row.note, row.order_id].some(v => String(v || '').toLowerCase().includes(text))
   })
 })
 const summary = computed(() => summarize(matching.value))
@@ -58,7 +78,7 @@ watch([game, platform, type, status, search, operator, start, end], () => {
 })
 
 function resetFilters() {
-  game.value = '三角洲行动'
+  game.value = '全部'
   platform.value = '全部'
   type.value = '全部类型'
   status.value = search.value = operator.value = ''
@@ -71,11 +91,35 @@ async function edit(row, nextStatus) {
   modal.value.showModal()
 }
 
-function save() {
+async function save() {
   if (!draft.value.operator.trim()) return toast('请填写操作人', 'warn')
-  store.record(draft.value.product, draft.value)
+  const r = await store.record(draft.value.id || draft.value.product, draft.value)
+  if (r && r.ok === false) return toast(r.msg || '核单更新失败', 'bad', 3200)
   modal.value.close()
   toast(draft.value.product + ' 已更新为「' + draft.value.status + '」', 'ok')
+}
+
+async function addOperator(target) {
+  const raw = window.prompt('新增操作人姓名（最多 20 字）', '')
+  if (raw == null) return
+  const name = raw.trim()
+  if (!name) return toast('请输入操作人姓名', 'warn')
+  const r = await store.addOperator(name)
+  if (r && r.ok === false) return toast(r.msg || '新增操作人失败', 'bad', 3000)
+  if (target === 'draft' && draft.value) draft.value.operator = name
+  if (target === 'filter') operator.value = name
+  toast((r && r.msg) || '已新增操作人', 'ok', 2500)
+}
+
+async function removeOperator(name) {
+  const n = String(name || '').trim()
+  if (!n) return toast('先选择要删除的操作人', 'warn')
+  if (!window.confirm('确定删除操作人「' + n + '」？')) return
+  const r = await store.deleteOperator(n)
+  if (r && r.ok === false) return toast(r.msg || '删除操作人失败', 'bad', 3000)
+  if (operator.value === n) operator.value = ''
+  if (draft.value && draft.value.operator === n) draft.value.operator = ''
+  toast((r && r.msg) || '已删除操作人', 'ok', 2500)
 }
 
 function exportCsv() {
@@ -89,13 +133,20 @@ function exportCsv() {
       <div class="card-head">
         <h3>抢号核单</h3>
         <div class="seg" role="group" aria-label="游戏分类">
-          <button v-for="g in ['全部', '三角洲行动']" :key="g" :class="{ active: game === g }"
-            :aria-pressed="game === g" @click="game = g">{{ g }} <b>{{ store.records.length }}</b></button>
+          <button v-for="g in games" :key="g" :class="{ active: game === g }"
+            :aria-pressed="game === g" @click="game = g">{{ g }} <b>{{ g === '全部' ? store.records.length : store.records.filter(row => row.game === g).length }}</b></button>
         </div>
         <div class="spacer"></div>
         <div class="row gap-1 tools">
           <input v-model="search" class="input search" type="search" aria-label="搜索核单" placeholder="搜账号 / QQ / 商品编号 / 说明" />
-          <input v-model="operator" class="input operator" type="search" placeholder="操作人" aria-label="筛选操作人" list="review-operators" />
+          <div class="row gap-1 operator-box">
+            <select v-model="operator" class="input operator" aria-label="筛选操作人">
+              <option value="">全部操作人</option>
+              <option v-for="name in operators" :key="name" :value="name">{{ name }}</option>
+            </select>
+            <button type="button" class="btn sm" title="新增操作人" @click="addOperator('filter')">＋</button>
+            <button type="button" class="btn sm" title="删除当前操作人" :disabled="!operator" @click="removeOperator(operator)">－</button>
+          </div>
           <datalist id="review-operators"><option v-for="name in operators" :key="name" :value="name"></option></datalist>
           <div class="row gap-1 dates">
             <input v-model="start" class="input" type="date" :max="end" aria-label="开始日期" @input="period = ''" />
@@ -112,7 +163,7 @@ function exportCsv() {
         </button>
         <div class="spacer"></div>
         <span v-if="badRange" class="error" role="alert">开始日期不能晚于结束日期</span>
-        <span class="dim small">本地演示数据</span>
+        <span class="dim small">{{ store.backend ? '后端同步' : '本地演示数据' }}</span>
       </div>
     </section>
 
@@ -166,7 +217,7 @@ function exportCsv() {
               <th>操作</th><th>时间</th><th class="operator-col">操作人</th>
             </tr></thead>
             <tbody>
-              <tr v-for="(row, i) in visible" :key="row.product" :class="{ pending: row.status === '待处理' }">
+              <tr v-for="(row, i) in visible" :key="row.id || row.product" :class="{ pending: row.status === '待处理' }">
                 <td class="dim">{{ i + 1 }}</td>
                 <td>{{ row.platform }}·{{ row.game }}<small>[{{ row.product }}]<span class="compact"> · {{ row.type }}</span></small></td>
                 <td class="account">
@@ -184,7 +235,7 @@ function exportCsv() {
                 <td><div class="truncate note" :title="row.note">{{ row.note || '—' }}</div><small v-if="row.qq" class="compact">{{ row.qq }}</small></td>
                 <td class="qq-col">{{ row.qq || '—' }}</td>
                 <td>
-                  <div class="row nowrap gap-1">
+                  <div v-if="row.status === '待处理'" class="row nowrap gap-1">
                     <button v-for="action in actions" :key="action.status" class="btn sm" :class="action.cls"
                       @click="edit(row, action.status)">{{ action.label }}</button>
                   </div>
@@ -210,8 +261,13 @@ function exportCsv() {
           <div class="dim">{{ draft.platform }} · {{ draft.game }}　{{ draft.account }}　¥{{ draft.price }}</div>
           <div class="field">
             <label for="review-operator">操作人（必填）</label>
-            <input id="review-operator" v-model.trim="draft.operator" class="input" list="review-operators"
-              placeholder="选择或输入操作人" maxlength="20" required autofocus />
+            <div class="row gap-1 operator-row">
+              <input id="review-operator" v-model.trim="draft.operator" class="input" list="review-operators"
+                placeholder="选择或输入操作人" maxlength="20" required autofocus />
+              <button type="button" class="btn sm" title="新增操作人" @click="addOperator('draft')">＋</button>
+              <button type="button" class="btn sm" title="删除当前操作人" :disabled="!draft.operator"
+                @click="removeOperator(draft.operator)">－</button>
+            </div>
           </div>
           <div class="field">
             <label for="review-qq">QQ</label>
@@ -241,7 +297,10 @@ function exportCsv() {
 .seg b { margin-left: 4px; }
 .tools .input { width: auto; height: 30px; font-size: 12px; }
 .tools .search { width: 218px; }
-.tools .operator { width: 92px; }
+.tools .operator { width: 108px; }
+.operator-box { flex-wrap: nowrap; }
+.operator-row { flex-wrap: nowrap; }
+.operator-row .input { flex: 1; min-width: 0; }
 .dates .input { padding: 0 7px; }
 .platforms { padding: 8px 16px; }
 .chip { border-radius: 99px; height: 28px; }

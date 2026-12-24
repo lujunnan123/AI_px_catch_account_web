@@ -359,6 +359,7 @@ table.tbl .grow{white-space:normal;min-width:220px}
 .log-line .tm{color:var(--dim-2);flex:0 0 62px}
 .log-line .lv{flex:0 0 44px;font-weight:600}
 .log-line .lv.i{color:var(--acc)} .log-line .lv.w{color:var(--warn)} .log-line .lv.e{color:var(--bad)} .log-line .lv.s{color:var(--ok)}
+.log-line .cat{flex:0 0 42px;font-size:11px;color:var(--dim);white-space:nowrap}
 .log-line .tx{flex:1;color:var(--txt)}
 .log-line.w .tx{color:var(--warn)} .log-line.e .tx{color:var(--bad)} .log-line.s .tx{color:var(--ok)}
 

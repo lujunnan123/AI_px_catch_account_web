@@ -206,7 +206,7 @@ export function resetStore() {
    提供：/api/status /api/pause /api/resume /api/order/{pid} /api/pay/{oid}
    其余扩展接口（/api/config /api/accounts ...）后端暂无 → 自动降级 Mock
 */
-export const api = reactive({ online: false, lastProbe: 0, probing: false })
+export const api = reactive({ online: false, lastProbe: 0, probing: false, lastError: '', lastErrorStatus: 0 })
 let apiBase = (typeof window !== 'undefined' && window.PXB_API_BASE) || ''
 apiBase = String(apiBase).replace(/\/$/, '')
 
@@ -220,8 +220,24 @@ export function apiBaseSet(v) {
 export function http(method, path, body) {
   const opt = { method: method, headers: { 'Content-Type': 'application/json' }, cache: 'no-store' }
   if (body !== undefined) opt.body = JSON.stringify(body)
-  return fetch(apiBase + path, opt).then(function (r) {
-    if (!r.ok) throw new Error('HTTP ' + r.status)
+  return fetch(apiBase + path, opt).then(async function (r) {
+    if (!r.ok) {
+      let msg = 'HTTP ' + r.status
+      try {
+        const ct = r.headers.get('content-type') || ''
+        if (ct.indexOf('json') >= 0) {
+          const j = await r.json()
+          const d = j && (j.detail || j.msg || j.message)
+          if (typeof d === 'string' && d.trim()) msg = 'HTTP ' + r.status + '：' + d
+          else if (d) msg = 'HTTP ' + r.status + '：' + JSON.stringify(d)
+        }
+      } catch (e) {
+        /* 保留 HTTP 状态信息 */
+      }
+      const err = new Error(msg)
+      err.status = r.status
+      throw err
+    }
     const ct = r.headers.get('content-type') || ''
     return ct.indexOf('json') >= 0 ? r.json() : r.text()
   })

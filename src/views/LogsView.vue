@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useAppStore } from '../stores/app.js'
-import { download, copyText, toast, fmtTime, fmtDateTime } from '../lib/core.js'
+import { api, download, copyText, toast, fmtTime, fmtDateTime } from '../lib/core.js'
 import PageHead from '../components/PageHead.vue'
 import LogLines from '../components/LogLines.vue'
 
@@ -26,8 +26,25 @@ function levelCls(l) {
   return 'i'
 }
 
+// 在线时显示 runner 的真实日志，离线时才回退到浏览器本地演示日志。
+const sourceLogs = computed(function () {
+  return api.online ? store.serverLogs : store.logs
+})
+const runningText = computed(function () {
+  return store.running ? '运行中' : store.runtime.paused ? '已暂停' : '已停止'
+})
+const runningCls = computed(function () {
+  return store.running ? 'ok live' : store.runtime.paused ? 'warn' : 'bad'
+})
+const syncText = computed(function () {
+  if (!api.online) return '离线日志'
+  return store.logSync && store.logSync.syncedAt
+    ? '已同步 ' + fmtTime(store.logSync.syncedAt)
+    : '同步中…'
+})
+
 const rows = computed(function () {
-  return store.logs.filter(function (l) {
+  return sourceLogs.value.filter(function (l) {
     if (level.value !== 'all' && levelCls(l.level) !== level.value) return false
     if (q.value && String(l.msg).toLowerCase().indexOf(q.value.toLowerCase()) < 0) return false
     return true
@@ -39,14 +56,18 @@ function scrollBottom() {
     if (box.value) box.value.scrollTop = box.value.scrollHeight
   })
 }
-onMounted(scrollBottom)
+onMounted(function () {
+  scrollBottom()
+  if (api.online) store.syncLogs()
+})
 watch(function () { return rows.value.length }, scrollBottom)
 watch(level, scrollBottom)
 
 function exportLogs() {
+  const lines = sourceLogs.value
   download(
     'pxb_logs_' + Date.now() + '.txt',
-    store.logs
+    lines
       .map(function (l) {
         return '[' + fmtDateTime(l.ts) + '] [' + String(l.level).toUpperCase() + '] ' + l.msg
       })
@@ -55,18 +76,21 @@ function exportLogs() {
   toast('日志已导出', 'ok')
 }
 function copyLogs() {
-  copyText(store.logs.map(function (l) { return fmtTime(l.ts) + ' ' + l.msg }).join('\n'))
+  copyText(sourceLogs.value.map(function (l) { return fmtTime(l.ts) + ' ' + l.msg }).join('\n'))
   toast('日志已复制', 'ok')
 }
-function clearLogs() {
-  store.logs.length = 0
-  store.persist()
+async function clearLogs() {
+  await store.clearLogs()
 }
 </script>
 
 <template>
   <div>
     <PageHead title="日志" desc="实时输出 / 级别过滤 / 搜索 / 导出">
+      <span class="pill" :class="runningCls">
+        <span class="led"></span>{{ runningText }}
+      </span>
+      <span class="pill" :class="api.online ? 'acc' : ''">{{ syncText }}</span>
       <button class="btn ghost" @click="exportLogs">导出日志</button>
       <button class="btn ghost" @click="copyLogs">复制</button>
       <button class="btn danger" @click="clearLogs">清空</button>
@@ -86,7 +110,7 @@ function clearLogs() {
         </div>
         <div class="spacer"></div>
         <input class="input mono" id="logSearch" placeholder="搜索日志…" style="max-width: 240px" v-model="q" />
-        <span class="sub">{{ rows.length }} / {{ store.logs.length }} 条</span>
+        <span class="sub">{{ rows.length }} / {{ sourceLogs.length }} 条</span>
       </div>
       <div ref="box" class="logs" id="logsBox">
         <LogLines :rows="rows" />

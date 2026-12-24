@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '../stores/app.js'
-import { fmtMoney, fmtNum, fmtDur, fmtTime, confirmDialog, api } from '../lib/core.js'
+import { fmtMoney, fmtNum, fmtDur, fmtTime, api } from '../lib/core.js'
 import PageHead from '../components/PageHead.vue'
 import StatCard from '../components/StatCard.vue'
 import SparkLine from '../components/SparkLine.vue'
@@ -54,32 +54,11 @@ const health = computed(function () {
   ]
 })
 
-function toggleMonitor() {
-  if (store.runtime.paused) store.resumeMonitor()
-  else store.pauseMonitor()
-}
-
-async function simOrder() {
-  const ok = await confirmDialog(
-    '模拟下单',
-    '将用号池里一个可用账号真实下一单（不付款），约 10 分钟后平台自动取消。继续？'
-  )
-  if (!ok) return
-  await store.simOrder()
-}
-
-async function doFullChain() {
-  const r = await store.runAction('full_chain')
-  store.afterAction(r)
-}
 </script>
 
 <template>
   <div>
     <PageHead title="工作台" desc="运行与监控概况 · 数据每 2 秒刷新">
-      <button class="btn" :class="rt.paused ? 'ok' : 'ghost'" @click="toggleMonitor">
-        {{ rt.paused ? '▶ 恢复监控' : '⏸ 暂停监控' }}
-      </button>
       <button class="btn primary" @click="router.push('/monitor')">进入监控</button>
     </PageHead>
 
@@ -237,23 +216,5 @@ async function doFullChain() {
       </div>
     </div>
 
-    <!-- 快捷操作 -->
-    <div class="sec">
-      <div class="sec-head">
-        <h3>快捷操作</h3>
-        <span class="sub">常用动作一键直达</span>
-      </div>
-      <div class="sec-body">
-        <div class="row">
-          <button class="btn primary" @click="store.startMonitor()">▶ 启动监控</button>
-          <button class="btn" @click="store.pauseMonitor()">⏸ 暂停</button>
-          <button class="btn" @click="store.resumeMonitor()">▶ 恢复</button>
-          <button class="btn" @click="simOrder">🎲 模拟下单取链接</button>
-          <button class="btn" @click="doFullChain">一键完整链路</button>
-          <button class="btn" @click="store.exec('probe')">probe 验证</button>
-          <button class="btn ghost" @click="store.exec('warm_pool')">预热会话池</button>
-        </div>
-      </div>
-    </div>
   </div>
 </template>

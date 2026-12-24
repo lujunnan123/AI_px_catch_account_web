@@ -13,6 +13,58 @@ const store = useAppStore()
 const clock = ref(fmtTime())
 const isDark = computed(() => theme.value === 'dark')
 const running = computed(() => store.runtime.running && !store.runtime.paused)
+const runState = computed(function () {
+  if (running.value) return 'running'
+  if (store.runtime.running && store.runtime.paused) return 'paused'
+  return 'stopped'
+})
+const powerBusy = ref(false)
+const powerAction = ref('')
+const powerLabel = computed(function () {
+  if (powerBusy.value) return powerAction.value === 'stop' ? '停止中…' : '启动中…'
+  return running.value ? '■ 一键停止' : '▶ 一键启动'
+})
+const needWarm = computed(function () {
+  const lanes = Array.isArray(store.runtime.raceLanes) ? store.runtime.raceLanes : []
+  const ready = Number(store.runtime.slots) || 0
+  const target = Math.max(1, Number(store.config && store.config.race && store.config.race.pool_size) || 1)
+  return !lanes.length || ready < target || !!store.warmRunning
+})
+function raceWarmPayload() {
+  const race = store.config && store.config.race ? JSON.parse(JSON.stringify(store.config.race)) : {}
+  const op = (store.config && store.config.order_proxy) || {}
+  return {
+    race: race,
+    order_proxy: { enabled: op.enabled !== false, api: op.api || '' }
+  }
+}
+async function togglePower() {
+  if (powerBusy.value) return
+  const stopping = running.value
+  powerAction.value = stopping ? 'stop' : 'start'
+  powerBusy.value = true
+  try {
+    if (stopping) {
+      const r = await store.runAction('stop_monitor')
+      store.afterAction(r)
+      await store.tick()
+      return
+    }
+    const start = await store.runAction('start_monitor')
+    store.afterAction(start)
+    if (!start || start.ok === false) {
+      await store.tick()
+      return
+    }
+    if (needWarm.value) {
+      const warm = await store.runAction('warm_pool', raceWarmPayload())
+      store.afterAction(warm)
+    }
+    await store.tick()
+  } finally {
+    powerBusy.value = false
+  }
+}
 
 const current = computed(() => {
   for (let i = 0; i < NAV.length; i++) if (NAV[i].name === route.name) return NAV[i]
@@ -84,8 +136,15 @@ watch(
         <h1>{{ current?.meta.label }}</h1>
         <span class="crumb">{{ current?.meta.desc }}</span>
         <div class="spacer"></div>
-        <span class="pill" :class="running ? 'ok live' : store.runtime.paused ? 'warn' : 'bad'">
-          <span class="led"></span>{{ running ? '运行中' : store.runtime.paused ? '已暂停' : '已停止' }}
+        <button
+          class="btn sm"
+          :class="running ? 'danger' : 'primary'"
+          :disabled="powerBusy"
+          title="启动：启动监控并按需预热赛马池；停止：停止监控并暂停赛马池续期"
+          @click="togglePower"
+        >{{ powerLabel }}</button>
+        <span class="pill" :class="runState === 'running' ? 'ok live' : runState === 'paused' ? 'warn' : 'bad'">
+          <span class="led"></span>{{ runState === 'running' ? '运行中' : runState === 'paused' ? '已暂停' : '已停止' }}
         </span>
         <span class="pill" :class="api.online ? 'acc' : ''">{{ api.online ? '后端已连接' : '离线演示' }}</span>
         <span class="pill">管理员</span>

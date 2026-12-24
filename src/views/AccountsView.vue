@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watchEffect } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '../stores/app.js'
 import { toast } from '../lib/core.js'
@@ -10,15 +10,65 @@ const store = useAppStore()
 const router = useRouter()
 
 const POOL_NAMES = ['A', 'B', 'C', 'D', 'E']
+const allAccounts = computed(function () {
+  return store.accounts.map(function (a, i) {
+    if (a && a.pool) return a
+    return Object.assign({}, a, { pool: POOL_NAMES[i % 5] })
+  })
+})
+const poolFilter = computed(function () {
+  const p = store._ui && store._ui.loginPool
+  return (!p || p === 'all') ? 'all' : String(p)
+})
+const visibleAccounts = computed(function () {
+  if (poolFilter.value === 'all') return allAccounts.value
+  return allAccounts.value.filter(function (a) { return a && a.pool === poolFilter.value })
+})
 const pool = computed(function () {
   const p = { A: 0, B: 0, C: 0, D: 0, E: 0 }
-  store.accounts.forEach(function (a, i) {
-    p[POOL_NAMES[i % 5]]++
+  allAccounts.value.forEach(function (a) {
+    const k = a && a.pool
+    if (k in p) p[k]++
   })
   return p
 })
 const ready = computed(function () {
-  return store.accounts.filter(function (a) { return a.status === 'ok' }).length
+  return visibleAccounts.value.filter(function (a) { return a.status === 'ok' }).length
+})
+const coolingCount = computed(function () {
+  return visibleAccounts.value.filter(function (a) { return a.status === 'cooling' }).length
+})
+const pendingCount = computed(function () {
+  return visibleAccounts.value.filter(function (a) {
+    return a.status === 'need_login' || a.status === 'expired' || a.status === 'frozen'
+  }).length
+})
+const saving = ref(false)
+const loginStateText = computed(function () {
+  const st = store.loginStatus || {}
+  if (store.loginRunning) {
+    return '登录进行中 ' + (Number(st.done) || 0) + ' / ' + (Number(st.total) || 0) +
+      (st.current ? ' · ' + st.current : '')
+  }
+  return '就绪：' + ready.value + ' / ' + visibleAccounts.value.length
+})
+async function saveAccountsConfig() {
+  if (saving.value) return
+  saving.value = true
+  try {
+    await store.saveConfig()
+  } finally {
+    saving.value = false
+  }
+}
+let loginTimer = null
+onMounted(async function () {
+  await store.loadConfig()
+  await store.syncAccounts()
+  loginTimer = setInterval(function () { store.syncLoginStatus() }, 1500)
+})
+onUnmounted(function () {
+  if (loginTimer) clearInterval(loginTimer)
 })
 
 /* 登录/跳过开关：跳过已有登录态默认开启（与原 GUI 一致） */
@@ -31,45 +81,59 @@ const loginSkip = computed({
   }
 })
 
-/* 账号表首列勾选 + 表头全选 */
+/* 账号表首列勾选 + 表头全选（按手机号保存，号池筛选后不会串行） */
 const selected = ref([])
 const selAllRef = ref(null)
 const allChecked = computed({
   get: function () {
-    return store.accounts.length > 0 && selected.value.length === store.accounts.length
+    if (!visibleAccounts.value.length) return false
+    return visibleAccounts.value.every(function (a) { return selected.value.indexOf(a.phone) >= 0 })
   },
   set: function (v) {
-    selected.value = v ? store.accounts.map(function (_, i) { return i }) : []
+    const phones = visibleAccounts.value.map(function (a) { return a.phone }).filter(Boolean)
+    if (!v) {
+      selected.value = selected.value.filter(function (ph) { return phones.indexOf(ph) < 0 })
+      return
+    }
+    const next = selected.value.slice()
+    phones.forEach(function (ph) {
+      if (next.indexOf(ph) < 0) next.push(ph)
+    })
+    selected.value = next
   }
 })
 watchEffect(function () {
-  if (selAllRef.value) {
-    selAllRef.value.indeterminate = selected.value.length > 0 && selected.value.length < store.accounts.length
-  }
+  if (!selAllRef.value) return
+  const phones = visibleAccounts.value.map(function (a) { return a.phone }).filter(Boolean)
+  const n = phones.filter(function (ph) { return selected.value.indexOf(ph) >= 0 }).length
+  selAllRef.value.indeterminate = n > 0 && n < phones.length
 })
-function toggleRow(i, on) {
+watch(function () { return store._ui.loginPool }, function () {
+  selected.value = []
+})
+function toggleRow(phone, on) {
   if (on) {
-    if (selected.value.indexOf(i) < 0) selected.value.push(i)
+    if (selected.value.indexOf(phone) < 0) selected.value.push(phone)
   } else {
-    selected.value = selected.value.filter(function (x) { return x !== i })
+    selected.value = selected.value.filter(function (x) { return x !== phone })
   }
 }
-const selectedIdx = computed(function () {
-  return selected.value.slice().sort(function (a, b) { return a - b })
+const selectedPhones = computed(function () {
+  return selected.value.slice()
 })
 function needSel() {
-  if (!selectedIdx.value.length) {
+  if (!selectedPhones.value.length) {
     toast('先在账号列表左侧勾选账号', 'warn')
     return null
   }
-  return selectedIdx.value
+  return selectedPhones.value
 }
 
 /* 账户状态文案：对齐原程序 GUI::refresh_login_table */
-function poolOf(i) {
-  return POOL_NAMES[i % 5]
-}
 function statusCell(a) {
+  if (a && a.label) {
+    return { label: a.label, cls: a.cls || 'dim', detail: a.detail || '' }
+  }
   const ph = a.phone || ''
   if (a.status === 'frozen') {
     const rc = typeof a.riskCount === 'number' ? a.riskCount : 0
@@ -97,63 +161,74 @@ function statusCell(a) {
 }
 
 /* 动作 */
-function doDelete() {
+async function doDelete() {
   const idx = needSel()
   if (!idx) return
-  const n = idx.length
-  store.deleteAccounts(idx)
-  selected.value = []
-  toast('已删除 ' + n + ' 个账号', 'ok')
+  const r = await store.deleteAccounts(idx)
+  if (r && r.ok) {
+    selected.value = []
+    toast(r.msg || ('已删除 ' + idx.length + ' 个账号'), 'ok')
+  } else if (r && r.msg) {
+    toast(r.msg, 'bad', 3200)
+  }
 }
-function doUncooldown() {
+async function doUncooldown() {
   const idx = needSel()
   if (!idx) return
-  store.uncooldownAccounts(idx)
-  toast('已解除冷却（' + idx.length + ' 个）', 'ok')
+  const r = await store.uncooldownAccounts(idx)
+  if (r && r.msg) toast(r.msg, r.ok === false ? 'bad' : 'ok', 3200)
 }
-function doFreeze() {
+async function doFreeze() {
   const idx = needSel()
   if (!idx) return
-  store.freezeAccounts(idx)
-  toast('已冻结（' + idx.length + ' 个）', 'ok')
+  const r = await store.freezeAccounts(idx)
+  if (r && r.msg) toast(r.msg, r.ok === false ? 'bad' : 'ok', 3200)
 }
-function doUnfreeze() {
+async function doUnfreeze() {
   const idx = needSel()
   if (!idx) return
-  store.unfreezeAccounts(idx)
-  toast('已解冻（' + idx.length + ' 个）', 'ok')
+  const r = await store.unfreezeAccounts(idx)
+  if (r && r.msg) toast(r.msg, r.ok === false ? 'bad' : 'ok', 3200)
 }
-function doRelogin() {
-  const n = store.reloginExpired()
-  if (!n) return toast('没有登录态过期的账号', 'warn')
-  toast('已复活重登 ' + n + ' 个账号', 'ok')
+async function doRelogin() {
+  const r = await store.reloginExpired({
+    pool: store._ui.loginPool,
+    timeout: store._ui.loginTimeout
+  })
+  if (r && r.msg) toast(r.msg, r.ok === false ? 'warn' : 'ok', 3200)
 }
-function doPwdLogin() {
-  const n = store.pwdLogin()
-  if (!n) return toast('没有需要密码登录的账号（没有待登录的号）', 'warn')
-  toast('密码登录完成：' + n + ' 个号', 'ok')
+async function doPwdLogin() {
+  const r = await store.pwdLogin({
+    pool: store._ui.loginPool,
+    skip: store._ui.loginSkip !== false,
+    timeout: store._ui.loginTimeout
+  })
+  if (r && r.msg) toast(r.msg, r.ok === false ? 'bad' : 'ok', 3200)
 }
-function doStop() {
-  store.loginStop()
+async function doStop() {
+  const r = await store.loginStop()
+  if (r && r.msg) toast(r.msg, r.ok === false ? 'bad' : 'ok', 3000)
 }
-function doRefresh() {
-  toast('登录状态已刷新', 'ok')
+async function doRefresh() {
+  const ok = await store.syncAccounts()
+  toast(ok ? '登录状态已刷新' : '后端未连接，刷新失败', ok ? 'ok' : 'warn', 3000)
 }
 </script>
 
 <template>
   <div>
     <PageHead title="账号与登录" desc="账号池 / 批量预登录 / 密码登录 / 状态管理">
+      <button class="btn ghost" :disabled="saving" @click="saveAccountsConfig">{{ saving ? '保存中…' : '💾 保存配置' }}</button>
       <button class="btn ghost" @click="router.push('/logs')">查看日志</button>
     </PageHead>
 
     <div class="grid cols-4">
-      <StatCard label="账号总数" :value="store.accounts.length" sub="A~E 池" />
+      <StatCard label="账号总数" :value="visibleAccounts.length" :sub="poolFilter === 'all' ? 'A~E 池' : poolFilter + ' 池'" />
       <StatCard label="可用" :value="ready" sub="状态正常" cls="ok" />
-      <StatCard label="冷却中" :value="store.accounts.filter((a) => a.status === 'cooling').length" sub="等待恢复" cls="warn" />
+      <StatCard label="冷却中" :value="coolingCount" sub="等待恢复" cls="warn" />
       <StatCard
         label="待登录/冻结"
-        :value="store.accounts.filter((a) => a.status === 'need_login' || a.status === 'frozen').length"
+        :value="pendingCount"
         sub="需要处理"
         cls="bad"
       />
@@ -176,10 +251,10 @@ function doRefresh() {
     <div class="card mt-2">
       <div class="card-head">
         <h3>批量预登录</h3>
-        <span class="sub">弹浏览器手动登录，自动保存登录态</span>
+        <span class="sub">账号池筛选 + 批量密码登录，自动保存登录态</span>
         <div class="spacer"></div>
         <span class="dim small" id="loginState">
-          {{ store.loginRunning ? '登录进行中…' : '就绪：' + ready + ' / ' + store.accounts.length }}
+          {{ loginStateText }}
         </span>
       </div>
       <div class="card-body" style="padding-bottom: 0">
@@ -216,12 +291,13 @@ function doRefresh() {
               <span class="lg-label">登录</span>
               <button
                 class="btn primary"
-                title="playwright 打开 www.pxb7.com/login → 切「密码登录」→ 填手机号+密码 → 点「已阅读并同意」→ 存 data/pc_state/<手机号>.json。每号约 10~13 秒。"
+                :disabled="store.loginRunning"
+                title="使用 data/accounts.json 中已入库的密码，按号池批量登录；每号约 10~13 秒。"
                 @click="doPwdLogin"
               >
                 ⚡ 密码登录（批量·全自动）
               </button>
-              <button class="btn" @click="doStop">■ 停止</button>
+              <button class="btn" :disabled="!store.loginRunning" @click="doStop">■ 停止</button>
               <button class="btn ghost" @click="doRefresh">刷新状态</button>
             </div>
             <div class="lg-row">
@@ -232,6 +308,7 @@ function doRefresh() {
               <button class="btn sm" title="把选中账号从永久冻结恢复为就绪（会清掉冻结标记）" @click="doUnfreeze">🔓 解冻选中</button>
               <button
                 class="btn sm"
+                :disabled="store.loginRunning"
                 title="自动找出登录态已过期的号，用 data/accounts.json 里已入库的密码批量重登。"
                 @click="doRelogin"
               >
@@ -243,7 +320,7 @@ function doRefresh() {
       </div>
 
       <div class="login-list-head">
-        <b>账号列表</b><span class="dim2 small">{{ store.accounts.length }} 个</span>
+        <b>账号列表</b><span class="dim2 small">{{ visibleAccounts.length }} 个{{ poolFilter === 'all' ? '' : ' · ' + poolFilter + ' 池' }}</span>
       </div>
       <div class="table-wrap">
         <table class="tbl">
@@ -259,24 +336,23 @@ function doRefresh() {
             </tr>
           </thead>
           <tbody>
-            <template v-if="store.accounts.length">
-              <tr v-for="(a, i) in store.accounts" :key="a.phone + '-' + i">
+            <template v-if="visibleAccounts.length">
+              <tr v-for="a in visibleAccounts" :key="(a.pool || '') + '-' + a.phone">
                 <td>
                   <input
                     type="checkbox"
                     class="acc-sel"
-                    :data-idx="i"
-                    :checked="selected.indexOf(i) >= 0"
-                    @change="toggleRow(i, $event.target.checked)"
+                    :checked="selected.indexOf(a.phone) >= 0"
+                    @change="toggleRow(a.phone, $event.target.checked)"
                   />
                 </td>
-                <td>{{ poolOf(i) }}</td>
+                <td>{{ a.pool || '-' }}</td>
                 <td class="mono">{{ a.phone }}</td>
                 <td><span class="badge" :class="statusCell(a).cls">{{ statusCell(a).label }}</span></td>
                 <td class="dim">{{ statusCell(a).detail }}</td>
               </tr>
             </template>
-            <tr v-else><td colspan="5"><div class="empty"><span class="big">◌</span>还没有账号</div></td></tr>
+            <tr v-else><td colspan="5"><div class="empty"><span class="big">◌</span>{{ poolFilter === 'all' ? '还没有账号' : poolFilter + ' 池没有账号' }}</div></td></tr>
           </tbody>
         </table>
       </div>

@@ -22,7 +22,7 @@ export function defaultConfig() {
     poll: {
       timeout_ms: 6000, interval_ms: 1400, jitter_ms: 600, tabs: 2, page_size: 16,
       warm_pages: 1, cooldown_on_block_sec: 90, list_window_minutes: 5,
-      pause_after_success_sec: 300, use_proxy: true, fetch_mode: 'browser',
+      use_proxy: true, fetch_mode: 'browser',
       browser: { interval_ms: 1400, sessions: 2, page_size: 16, build_timeout_sec: 50, ttl_sec: 60 },
       interleave: { interval_ms: 1400, sessions: 1, page_size: 16, build_timeout_sec: 25, ttl_sec: 60 },
       unlimited: { l3_every_n_rounds: 30 }
@@ -31,7 +31,8 @@ export function defaultConfig() {
       channel: 'api', race_accounts: 3, retry_per_account: 2, retry_delay_ms: 120,
       ui_timeout_ms: 25000, dry_run: false, confirm: true, indemnity: false,
       indemnity_free: true, sim_cooldown_days: 1, tra10067_lock_minutes: 45,
-      retry_on_risk_ms: 5000, submit_burst: 1, submit_burst_ms: 1500,
+      retry_on_risk: true, retry_on_risk_ms: 5000, retry_on_risk_attempts: 1,
+      submit_burst: 1, submit_burst_ms: 1500,
       auto_from_hit: true, min_profit: 0, think_ms: [200, 500]
     },
     pay: {
@@ -72,7 +73,10 @@ export function defaultConfig() {
       proxy_per_account: true, stop_on_first_success: true, heartbeat_sec: 60,
       max_retry_per_account: 1, total_timeout_ms: 45000
     },
-    order_proxy: { enabled: true, verify: true, ttl_sec: 600, test_url: 'https://myip.ipip.net' },
+    order_proxy: {
+      enabled: true, api: '', username: '', password: '',
+      verify: true, ttl_sec: 600, test_url: 'https://myip.ipip.net'
+    },
     android: { enabled: false, serial: '', stagger_ms: 120, accounts: [] }
   }
 }
@@ -236,6 +240,7 @@ export function defaultState() {
       running: true, paused: false, dryRun: false, since: Date.now() - 42 * 60 * 1000,
       rounds: 1842, roundMs: 286, seen: 168, hits: 5, orders: 4, paid: 3, errors: 2,
       lanes: defaultLanes(),
+      raceLanes: [],
       p50: 212, p95: 480, n: 1842, sessions: 3, slots: 3,
       latency: [220, 241, 198, 260, 235, 281, 248, 210, 305, 262, 231, 244, 288, 252, 236, 270, 259, 240, 232, 266, 250, 274, 238, 247, 261, 229, 283, 255, 243, 268],
       proxyPool: { size: 2, fastestMs: 96, stats: { ok: 18, fail: 1 } }
@@ -338,6 +343,9 @@ export function hydrate() {
     if (!base.runtime) base.runtime = defaultState().runtime
     if (!Array.isArray(base.runtime.lanes) || !base.runtime.lanes.length) {
       base.runtime.lanes = defaultLanes()
+    }
+    if (!Array.isArray(base.runtime.raceLanes)) {
+      base.runtime.raceLanes = []
     }
   } catch (e) {
     /* ignore */

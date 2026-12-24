@@ -1,8 +1,9 @@
 <script setup>
-import { computed, onMounted, watch } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '../stores/app.js'
 import { api, fmtMoney, fmtNum, fmtTime, toast } from '../lib/core.js'
+import { classifyEvent } from '../lib/eventClass.js'
 import PageHead from '../components/PageHead.vue'
 import StatCard from '../components/StatCard.vue'
 import FormField from '../components/FormField.vue'
@@ -61,15 +62,103 @@ const fm = computed(function () {
   return String(store.config.poll.fetch_mode || 'browser')
 })
 const mk = computed(function () {
+  if (fm.value === 'unlimited') return 'unlimited'
   return fm.value === 'http' || fm.value === 'interleave' ? 'interleave' : 'browser'
 })
+function ensureModeBlock(key) {
+  const p = store.config.poll
+  if (!p[key] || typeof p[key] !== 'object' || Array.isArray(p[key])) p[key] = {}
+  return p[key]
+}
+function ensureProxyPool() {
+  if (!store.config.proxy || typeof store.config.proxy !== 'object') store.config.proxy = {}
+  if (!store.config.proxy.pool || typeof store.config.proxy.pool !== 'object') store.config.proxy.pool = {}
+  return store.config.proxy.pool
+}
 const mSess = computed(function () {
   const c = store.config
-  return (c.poll[mk.value] && c.poll[mk.value].sessions) || (c.proxy.pool && c.proxy.pool.sessions) || 3
+  const block = c.poll[mk.value] || {}
+  const v = block.sessions
+  if (v !== undefined && v !== null && v !== '') return v
+  return (c.proxy.pool && c.proxy.pool.sessions) || 3
 })
 const mTtl = computed(function () {
   const c = store.config
-  return (c.poll[mk.value] && c.poll[mk.value].ttl_sec) || (c.proxy.pool && c.proxy.pool.ttl_sec) || 0
+  const block = c.poll[mk.value] || {}
+  return block.ttl_sec || (c.proxy.pool && c.proxy.pool.ttl_sec) || 0
+})
+const mInterval = computed(function () {
+  const c = store.config
+  const block = c.poll[mk.value] || {}
+  const v = block.interval_ms
+  return v !== undefined && v !== null && v !== '' ? v : (c.poll.interval_ms ?? 1400)
+})
+const mPageSize = computed(function () {
+  const c = store.config
+  const block = c.poll[mk.value] || {}
+  const v = block.page_size
+  return v !== undefined && v !== null && v !== '' ? v : (c.poll.page_size ?? 16)
+})
+
+/* 会话数：读取当前抓取方式的实际值；浏览器/交错模式仍保持“共同参数”写入两段。 */
+const sessionModel = computed({
+  get: function () { return mSess.value },
+  set: function (v) {
+    const n = Number(v)
+    if (!Number.isFinite(n) || n < 1) return
+    const p = store.config.poll
+    ensureModeBlock(mk.value).sessions = n
+    if (mk.value !== 'unlimited') {
+      ensureModeBlock('browser').sessions = n
+      ensureModeBlock('interleave').sessions = n
+    }
+    ensureProxyPool().sessions = n
+  }
+})
+
+/* IP 有效期：所有模式共用同一个值，0 表示自动解析。 */
+const ttlModel = computed({
+  get: function () { return mTtl.value },
+  set: function (v) {
+    const n = Number(v)
+    if (!Number.isFinite(n) || n < 0) return
+    ;['browser', 'interleave', 'unlimited'].forEach(function (k) {
+      ensureModeBlock(k).ttl_sec = n
+    })
+    ensureProxyPool().ttl_sec = n
+  }
+})
+
+/* 轮询间隔：读取当前模式的实际值，写入当前模式 + 顶层兜底。 */
+const intervalModel = computed({
+  get: function () { return mInterval.value },
+  set: function (v) {
+    const n = Number(v)
+    if (!Number.isFinite(n) || n < 1) return
+    const p = store.config.poll
+    ensureModeBlock(mk.value).interval_ms = n
+    p.interval_ms = n
+    if (mk.value !== 'unlimited') {
+      ensureModeBlock('browser').interval_ms = n
+      ensureModeBlock('interleave').interval_ms = n
+    }
+  }
+})
+
+/* 每页条数：读取当前模式的实际值，写入当前模式 + 顶层兜底。 */
+const pageSizeModel = computed({
+  get: function () { return mPageSize.value },
+  set: function (v) {
+    const n = Number(v)
+    if (!Number.isFinite(n) || n < 1) return
+    const p = store.config.poll
+    ensureModeBlock(mk.value).page_size = n
+    p.page_size = n
+    if (mk.value !== 'unlimited') {
+      ensureModeBlock('browser').page_size = n
+      ensureModeBlock('interleave').page_size = n
+    }
+  }
 })
 const apiText = computed(function () {
   return (store.config.proxy.pool && store.config.proxy.pool.api) || ''
@@ -89,65 +178,82 @@ const lanesReady = computed(function () {
   return lanes.value.filter(function (l) { return l && l.ready }).length
 })
 
-/* 与桌面端 save_all 一致：监控参数是两种抓取方式的「共同值」，改一处同步两段 */
-watch(
-  function () {
-    return [store.config.proxy.pool.sessions, store.config.proxy.pool.ttl_sec]
-  },
-  function (v) {
-    store.config.poll.browser.sessions = v[0]
-    store.config.poll.interleave.sessions = v[0]
-    store.config.poll.browser.ttl_sec = v[1]
-    store.config.poll.interleave.ttl_sec = v[1]
-  }
-)
-watch(
-  function () {
-    return [store.config.poll.interval_ms, store.config.poll.page_size]
-  },
-  function (v) {
-    store.config.poll.browser.interval_ms = v[0]
-    store.config.poll.interleave.interval_ms = v[0]
-    store.config.poll.browser.page_size = v[1]
-    store.config.poll.interleave.page_size = v[1]
-  }
-)
-
-const EVENT_LABEL = { hit: '命中', new: '上架', order: '锁单', pay: '支付', skip: '跳过', error: '错误' }
-function evLabel(k) {
-  return EVENT_LABEL[k] || k
+const monitorEvents = computed(function () {
+  const out = []
+  const rows = Array.isArray(store.events) ? store.events : []
+  rows.forEach(function (e) {
+    const c = classifyEvent(e)
+    if (c.scope === 'monitor') out.push(Object.assign({}, e, c))
+  })
+  return out
+})
+function listingBase(p) {
+  if (p && (p.base_status === 'old' || p.base_status === 'new')) return p.base_status
+  return p && p.status === 'old' ? 'old' : 'new'
 }
-function clearEvents() {
+function listingHit(p) {
+  return !!(p && (p.hit || p.status === 'hit'))
+}
+function listingProfit(p) {
+  if (p && typeof p.profit === 'number') return p.profit
+  if (p && typeof p.estimate === 'number' && typeof p.price === 'number') return p.estimate - p.price
+  return null
+}
+function listingInfo(p) {
+  if (!p) return '--'
+  const title = p.name || p.title || ''
+  const attrs = Array.isArray(p.attrs) ? p.attrs.filter(Boolean) : []
+  const text = attrs.length ? title + ' · ' + attrs.join(' · ') : title
+  return text || '--'
+}
+async function clearEvents() {
+  if (api.online) {
+    const r = await store.clearLogs()
+    if (r && r.ok !== false) store.events = []
+    return
+  }
   store.events.length = 0
   store.persist()
 }
 
 /* 进入监控页时，如果已连上后端就把服务器 config.yaml 读进来 */
+const saving = ref(false)
+const reading = ref(false)
 onMounted(async function () {
   if (api.online) await store.loadConfig()
 })
 async function reloadConfig() {
-  const ok = await store.loadConfig()
-  toast(ok ? '已从服务器读取配置' : '未连接服务器，保留本地配置', ok ? 'ok' : 'warn')
+  if (reading.value) return
+  reading.value = true
+  try {
+    const ok = await store.loadConfig()
+    toast(ok ? '已从服务器读取配置' : '未连接服务器，保留本地配置', ok ? 'ok' : 'warn')
+  } finally {
+    reading.value = false
+  }
+}
+async function saveMonitorConfig() {
+  if (invalidPrices.value || saving.value) return
+  saving.value = true
+  try {
+    await store.saveConfig()
+  } finally {
+    saving.value = false
+  }
 }
 </script>
 
 <template>
   <div>
-    <PageHead title="监控" desc="目标筛选 / 轮询参数 / 最新上架 / 实时事件">
-      <button class="btn primary" @click="store.startMonitor()">▶ 启动监控</button>
-      <button class="btn" @click="store.pauseMonitor()">⏸ 暂停</button>
-      <button class="btn" @click="store.resumeMonitor()">▶ 恢复</button>
-      <button class="btn danger" @click="store.stopMonitor()">■ 停止</button>
-    </PageHead>
+    <PageHead title="监控" desc="目标筛选 / 轮询参数 / 最新上架 / 事件流"></PageHead>
 
     <div class="grid cols-2 monitor-panels">
-      <form class="card monitor-params" @submit.prevent="!invalidPrices && store.saveConfig()">
+      <form class="card monitor-params" @submit.prevent="saveMonitorConfig">
         <div class="card-head">
           <h3>监控参数</h3>
           <div class="spacer"></div>
-          <button type="button" class="btn ghost sm" title="从服务器 config.yaml 重新读取" @click="reloadConfig">↻ 读取服务器</button>
-          <button type="submit" class="btn ghost sm" :disabled="invalidPrices">💾 保存配置</button>
+          <button type="button" class="btn ghost sm" :disabled="reading" title="从服务器 config.yaml 重新读取" @click="reloadConfig">{{ reading ? '读取中…' : '↻ 读取服务器' }}</button>
+          <button type="submit" class="btn ghost sm" :disabled="invalidPrices || saving">{{ saving ? '保存中…' : '💾 保存配置' }}</button>
         </div>
         <div class="card-body param-grid">
           <label for="game-id">游戏ID</label>
@@ -165,11 +271,11 @@ async function reloadConfig() {
 
           <label for="interval">轮询间隔</label>
           <div class="input with-unit">
-            <input id="interval" class="mono" type="number" required min="200" max="60000" v-model.number="store.config.poll.interval_ms" />
+            <input id="interval" class="mono" type="number" required min="200" max="60000" v-model.number="intervalModel" />
             <span>ms</span>
           </div>
           <label for="page-size">每页条数</label>
-          <input id="page-size" class="input mono" type="number" required min="1" max="30" v-model.number="store.config.poll.page_size" />
+          <input id="page-size" class="input mono" type="number" required min="1" max="30" v-model.number="pageSizeModel" />
 
           <label for="l3-rounds">L3 每几轮翻一次<span>（不限量模式）</span></label>
           <div class="input with-unit">
@@ -225,10 +331,10 @@ async function reloadConfig() {
               <input class="input mono" v-model="store.config.proxy.pool.api" placeholder="代理提取 API 链接" />
             </FormField>
             <FormField label="会话数" hint="范围 1 ~ 10">
-              <input class="input mono" type="number" min="1" max="10" v-model.number="store.config.proxy.pool.sessions" />
+              <input class="input mono" type="number" min="1" max="10" v-model.number="sessionModel" />
             </FormField>
             <FormField label="IP 有效期" :hint="'0 = 自动解析 · ' + ttlHint">
-              <input class="input mono" type="number" min="0" max="7200" step="60" v-model.number="store.config.proxy.pool.ttl_sec" />
+              <input class="input mono" type="number" min="0" max="7200" step="60" v-model.number="ttlModel" />
             </FormField>
             <FormField label="抓取方式">
               <select class="select" v-model="store.config.poll.fetch_mode">
@@ -257,25 +363,37 @@ async function reloadConfig() {
       </div>
       <div class="table-wrap">
         <table class="tbl">
-          <thead><tr><th>时间</th><th>编号</th><th>名称</th><th class="num">挂售价</th><th class="num">估价</th><th>状态</th></tr></thead>
+          <thead><tr><th>上架时间</th><th>编号</th><th>商品信息</th><th class="num">挂售价</th><th class="num">估价</th><th class="num">利润</th><th>状态</th></tr></thead>
           <tbody>
             <template v-if="store.products.length">
-              <tr v-for="p in store.products" :key="p.id">
-                <td class="mono dim">{{ fmtTime(p.time) }}</td>
-                <td class="mono">{{ p.no }}</td>
-                <td class="grow">{{ p.name }}</td>
+              <tr v-for="p in store.products" :key="p.id || p.pid">
+                <td class="mono dim">
+                  <template v-if="p.time">{{ fmtTime(p.time) }}<span v-if="p.time_fallback" title="未取到 shelveUpTime，使用 createTime 计算">*</span></template>
+                  <template v-else>--</template>
+                </td>
+                <td class="mono">{{ p.no || '--' }}</td>
+                <td class="product-info-cell">
+                  <div class="product-info-text" :title="listingInfo(p)">{{ listingInfo(p) }}</div>
+                </td>
                 <td class="num">{{ fmtMoney(p.price) }}</td>
-                <td class="num">{{ fmtMoney(p.estimate) }}</td>
+                <td class="num">{{ p.estimate == null ? '--' : fmtMoney(p.estimate) }}</td>
+                <td class="num" :style="listingProfit(p) > 0 ? { color: 'var(--ok)' } : listingProfit(p) < 0 ? { color: 'var(--bad)' } : null">
+                  {{ listingProfit(p) == null ? '--' : fmtMoney(listingProfit(p)) }}
+                </td>
                 <td>
-                  <span class="badge" :class="p.status === 'hit' ? 'vio' : p.status === 'skip' ? 'dim' : 'acc'">
-                    {{ p.status === 'hit' ? '命中' : p.status === 'skip' ? '跳过' : '新上架' }}
+                  <span class="badge" :class="listingBase(p) === 'old' ? '' : 'acc'">
+                    {{ listingBase(p) === 'old' ? '老货' : '新上架' }}
                   </span>
+                  <span v-if="listingHit(p)" class="badge vio" style="margin-left: 6px">命中</span>
                 </td>
               </tr>
             </template>
-            <tr v-else><td colspan="6"><div class="empty"><span class="big">◌</span>还没有上架数据</div></td></tr>
+            <tr v-else><td colspan="7"><div class="empty"><span class="big">◌</span>还没有上架数据</div></td></tr>
           </tbody>
         </table>
+      </div>
+      <div class="dim2 small" style="padding: 0 12px 10px">
+        * 未取到 shelveUpTime，使用 createTime 计算上架时间；“命中”作为第二状态附加显示；商品信息单行省略，悬停查看完整内容。
       </div>
     </div>
 
@@ -283,14 +401,15 @@ async function reloadConfig() {
     <div class="card mt-2">
       <div class="card-head">
         <h3>事件流</h3>
+        <span class="sub">仅上架监控</span>
         <div class="spacer"></div>
-        <button class="btn ghost sm" @click="clearEvents">清空</button>
+        <button class="btn ghost sm" title="连接服务器时会同时清空事件/日志缓冲；离线时只清空本地演示事件" @click="clearEvents">清空</button>
       </div>
       <div class="events" style="max-height: 320px">
-        <template v-if="store.events.length">
-          <div v-for="(e, i) in store.events" :key="i" class="ev" :class="e.kind">
+        <template v-if="monitorEvents.length">
+          <div v-for="(e, i) in monitorEvents" :key="i" class="ev" :class="e.kind">
             <span class="tm">{{ fmtTime(e.ts) }}</span>
-            <span class="kd">{{ evLabel(e.kind) }}</span>
+            <span class="kd">{{ e.category }}</span>
             <span class="tx">{{ e.text }}</span>
           </div>
         </template>
@@ -301,7 +420,7 @@ async function reloadConfig() {
 </template>
 
 <style scoped>
-.grid.monitor-panels { grid-template-columns: minmax(0, 1fr); align-items: start; }
+.grid.monitor-panels { grid-template-columns: minmax(0, 1fr); align-items: stretch; }
 @media (min-width: 1200px) {
   .grid.monitor-panels { grid-template-columns: minmax(0, 1.25fr) minmax(450px, 1fr); }
 }
@@ -319,6 +438,14 @@ async function reloadConfig() {
 .with-unit:focus-within { border-color: var(--acc); box-shadow: 0 0 0 3px var(--chart-grid); }
 .profit-hint { grid-column: span 2; }
 .price-error { grid-column: 1 / -1; color: var(--bad); }
+.product-info-cell { width: 360px; max-width: 360px; }
+.product-info-text {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 @container (max-width: 680px) {
   .param-grid { gap: 10px 8px; }
   .param-grid label span { display: block; font-size: 11px; }

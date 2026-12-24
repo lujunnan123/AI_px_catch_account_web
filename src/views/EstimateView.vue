@@ -1,10 +1,14 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { download, fmtMoney, toast, confirmDialog } from '../lib/core.js'
 import PageHead from '../components/PageHead.vue'
 
 const store = useAppStore()
+
+onMounted(async function () {
+  await store.syncPricebook()
+})
 
 const CATS = [
   { name: '红皮', key: 'red', field: 'bare', combo: true },
@@ -35,10 +39,15 @@ function trialClear() {
 async function trialQuote() {
   const title = (trialTitle.value || '').trim()
   if (!title) return toast('先粘贴一条标题', 'warn')
-  const r = await store.runAction('trial_quote', { title: title })
+  const r = await store.quoteTrial(title)
   const d = r.data || {}
   trialPrice.value = d.hit ? fmtMoney(d.price) : '—'
-  trialSub.value = d.hit ? '试算结果' : r.msg || '未命中'
+  if (d.hit) {
+    const hasRange = d.low != null && d.high != null && Number(d.low) !== Number(d.high)
+    trialSub.value = '试算结果' + (hasRange ? ' · 区间 ' + fmtMoney(d.low) + ' ~ ' + fmtMoney(d.high) : '')
+  } else {
+    trialSub.value = r.msg || '未命中'
+  }
   trialDetail.value = d.detail || r.msg || ''
   store.addLog(r.ok === false ? 'warn' : 'info', '试算：' + (r.msg || ''))
   store.persist()
@@ -75,15 +84,28 @@ const discText = computed(function () {
   return Number(v).toFixed(2)
 })
 
-function onDiscChange(e) {
+async function onDiscChange(e) {
   let dv = Number(e.target.value)
   if (!isFinite(dv)) dv = 0.9
   dv = Math.round(Math.min(1, Math.max(0.3, dv)) * 100) / 100
+  if (!store.pricebook.discounts || typeof store.pricebook.discounts !== 'object') {
+    store.pricebook.discounts = {}
+  }
   store.pricebook.discounts.cannotSecond = dv
   e.target.value = dv.toFixed(2)
   store.persist()
+  const r = await store.savePricebook(true)
+  if (r && r.ok === false) {
+    return toast('折扣已改到本地，但后端保存失败：' + (r.msg || ''), 'bad', 4000)
+  }
   store.addLog('info', '不可二次折扣已设为 ×' + dv.toFixed(2) + '（下次试算/估价生效）')
   toast('不可二次折扣已设为 ×' + dv.toFixed(2), 'ok')
+}
+async function savePriceEdits() {
+  const r = await store.savePricebook(true)
+  if (r && r.ok === false) {
+    toast('价目表修改未保存到后端：' + (r.msg || ''), 'bad', 4000)
+  }
 }
 
 function isSel(r) {
@@ -97,30 +119,31 @@ function toggleSel(r, on) {
     selected.value = selected.value.filter(function (x) { return x !== k })
   }
 }
-function addItem() {
+async function addItem() {
   store.addBookItem(store._ui.newCat || 'red')
+  await savePriceEdits()
   toast('已添加道具', 'ok', 1500)
 }
-function deleteSelected() {
+async function deleteSelected() {
   const list = rows.value
     .filter(function (r) { return isSel(r) })
     .map(function (r) { return { cat: r.key, idx: r.idx } })
   if (!list.length) return toast('先在表格左侧勾选要删除的行', 'warn')
   store.deleteBookItems(list)
   selected.value = []
+  await savePriceEdits()
   toast('已删除选中项', 'ok')
 }
-function saveBook() {
-  store.persistNow()
-  store.addLog('info', '价目表已保存')
-  toast('价目表已保存', 'ok')
+async function saveBook() {
+  await store.savePricebook()
 }
 async function resetBook() {
   const ok = await confirmDialog('恢复默认', '这会用引擎内置的价目表覆盖当前表格，确定？', true)
   if (!ok) return
-  store.resetPricebook()
+  const r = await store.resetPricebook()
+  if (r && r.ok === false) return toast(r.msg || '恢复默认价目表失败', 'bad', 3500)
   selected.value = []
-  toast('已恢复引擎默认价目表', 'ok')
+  toast((r && r.msg) || '已恢复引擎默认价目表', 'ok', 3000)
 }
 function exportBook() {
   download('三角洲价目表.json', JSON.stringify(store.pricebook, null, 2), 'application/json')
@@ -138,12 +161,16 @@ function onImportChange(e) {
   const f = e.target.files && e.target.files[0]
   if (!f) return
   const rd = new FileReader()
-  rd.onload = function () {
+  rd.onload = async function () {
     try {
       const data = JSON.parse(rd.result)
-      const res = store.importPricebook(data, f.name)
+      const res = await store.importPricebook(data, f.name)
       selected.value = []
-      toast('已导入 ' + res.hit + ' 类，共 ' + res.total + ' 项（折扣 ' + res.discTxt + '）', 'ok', 4000)
+      if (res.saved) {
+        toast('已导入 ' + res.hit + ' 类，共 ' + res.total + ' 项（折扣 ' + res.discTxt + '）并同步后端', 'ok', 4000)
+      } else {
+        toast('已导入到本地，但同步后端失败：' + (res.saveMsg || ''), 'bad', 4500)
+      }
     } catch (err) {
       toast('导入失败：' + (err.message || err), 'bad', 4000)
     }
@@ -257,10 +284,10 @@ function onImportChange(e) {
                 </td>
                 <td>{{ r.catName }}</td>
                 <td>
-                  <input class="input" v-model="store.pricebook[r.key][r.idx][r.nameField]" />
+                  <input class="input" v-model="store.pricebook[r.key][r.idx][r.nameField]" @change="savePriceEdits" />
                 </td>
                 <td style="width: 120px">
-                  <input class="input mono" type="number" v-model.number="store.pricebook[r.key][r.idx][r.field]" />
+                  <input class="input mono" type="number" v-model.number="store.pricebook[r.key][r.idx][r.field]" @change="savePriceEdits" />
                 </td>
                 <td style="width: 120px">
                   <input
@@ -268,6 +295,7 @@ function onImportChange(e) {
                     class="input mono"
                     type="number"
                     v-model.number="store.pricebook[r.key][r.idx].combo"
+                    @change="savePriceEdits"
                   />
                   <span v-else class="dim2">—</span>
                 </td>

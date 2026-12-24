@@ -1,7 +1,15 @@
 <script setup>
 import { fmtTime } from '../lib/core.js'
+import { classifyLogRow } from '../lib/eventClass.js'
 
 defineProps({ rows: { type: Array, default: () => [] } })
+
+function catOf(row) {
+  return classifyLogRow(row).category
+}
+function catKeyOf(row) {
+  return classifyLogRow(row).key
+}
 
 function lvOf(level) {
   const m = String(level || '').toLowerCase()
@@ -21,6 +29,7 @@ function labelOf(level) {
     <div v-for="(r, i) in rows" :key="i" class="log-line" :class="lvOf(r.level)">
       <span class="tm">{{ fmtTime(r.ts) }}</span>
       <span class="lv" :class="lvOf(r.level)">{{ labelOf(r.level) }}</span>
+      <span class="cat" :class="catKeyOf(r)">{{ catOf(r) }}</span>
       <span class="tx">{{ r.msg }}</span>
     </div>
   </template>
