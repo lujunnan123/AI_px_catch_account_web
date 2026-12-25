@@ -15,12 +15,12 @@ const df = computed(function () {
 })
 
 async function testSuccess() {
-  const r = await store.runAction('ding_test')
+  const r = await store.runAction('ding_test', { notify: store.config.notify })
   store.dingLog.unshift({ ts: Date.now(), ok: r.ok !== false, text: '[成功推送测试] 这是一条来自管理台的测试消息' })
   store.afterAction(r)
 }
 async function testFail() {
-  const r = await store.runAction('ding_test_fail')
+  const r = await store.runAction('ding_test_fail', { notify: store.config.notify })
   store.dingLog.unshift({ ts: Date.now(), ok: r.ok !== false, text: '[失败推送测试] 这是一条来自管理台的失败推送测试消息' })
   store.afterAction(r)
 }

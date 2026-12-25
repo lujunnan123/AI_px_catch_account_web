@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '../stores/app.js'
 import { fmtMoney, fmtNum, fmtDur, fmtTime, api } from '../lib/core.js'
+import { classifyEvent } from '../lib/eventClass.js'
 import PageHead from '../components/PageHead.vue'
 import StatCard from '../components/StatCard.vue'
 import SparkLine from '../components/SparkLine.vue'
@@ -35,7 +36,10 @@ const statusCls = computed(function () {
   return runState.value === 'running' ? 'ok' : runState.value === 'paused' ? 'warn' : 'bad'
 })
 const uptime = computed(function () {
-  return store.runtime.running ? (nowTs.value - store.runtime.since) / 1000 : 0
+  if (!running.value) return 0
+  const since = Number(store.runtime.since) || 0
+  if (!since) return 0
+  return Math.max(0, (nowTs.value - since) / 1000)
 })
 const crawlStats = computed(function () {
   const c = store.runtime.crawlStats
@@ -96,10 +100,16 @@ const raceTotal = computed(function () {
   return Math.max(0, Math.min(20, Number(store.config && store.config.race && store.config.race.pool_size) || 0))
 })
 
-const EVENT_LABEL = { hit: '命中', new: '上架', order: '锁单', pay: '支付', skip: '跳过', error: '错误' }
+const EVENT_LABEL = { hit: '命中', new: '上架', order: '锁单', pay: '支付', skip: '跳过', error: '错误', account: '账号', info: '信息', warm: '预热', monitor: '监控' }
 function evLabel(k) {
   return EVENT_LABEL[k] || k
 }
+const recentEvents = computed(function () {
+  const rows = Array.isArray(store.events) ? store.events : []
+  return rows.filter(function (e) {
+    return classifyEvent(e).level === 'info'
+  })
+})
 
 const health = computed(function () {
   const cfg = store.config
@@ -248,12 +258,13 @@ const health = computed(function () {
       <div class="card">
         <div class="card-head">
           <h3>最近事件</h3>
+          <span class="sub">仅 INFO</span>
           <div class="spacer"></div>
-          <span class="sub">{{ store.events.length }} 条</span>
+          <span class="sub">{{ recentEvents.length }} 条</span>
         </div>
         <div class="events" id="overviewEvents">
-          <template v-if="store.events.length">
-            <div v-for="(e, i) in store.events.slice(0, 9)" :key="i" class="ev" :class="e.kind">
+          <template v-if="recentEvents.length">
+            <div v-for="(e, i) in recentEvents.slice(0, 9)" :key="i" class="ev" :class="e.kind">
               <span class="tm">{{ fmtTime(e.ts) }}</span>
               <span class="kd">{{ evLabel(e.kind) }}</span>
               <span class="tx">{{ e.text }}</span>

@@ -141,6 +141,18 @@ async function saveOrderConfig() {
     saving.value = false
   }
 }
+async function warmRacePool() {
+  if (store.warmRunning) return
+  const race = cfg.value.race ? JSON.parse(JSON.stringify(cfg.value.race)) : {}
+  const op = cfg.value.order_proxy || {}
+  const r = await store.runAction('warm_pool', {
+    race: race,
+    order_proxy: { enabled: op.enabled !== false, api: op.api || '' }
+  })
+  store.afterAction(r)
+  await store.tick()
+}
+
 async function saveCashier() {
   if (saving.value) return
   cashierUrl.value = cashierUrl.value || ''
@@ -241,6 +253,9 @@ function exportOrders() {
         <h3>赛马会话池</h3>
         <span class="sub">赛马预热（多账号并发抢单）</span>
         <div class="spacer"></div>
+        <button class="btn sm" :disabled="store.warmRunning" @click="warmRacePool">
+          {{ store.warmRunning ? '预热中…' : '预热赛马池' }}
+        </button>
       </div>
       <div class="card-body">
         <div class="lanes-top">

@@ -5,9 +5,11 @@ import { useAppStore } from '../stores/app.js'
 import { toast } from '../lib/core.js'
 import PageHead from '../components/PageHead.vue'
 import StatCard from '../components/StatCard.vue'
+import LogLines from '../components/LogLines.vue'
 
 const store = useAppStore()
 const router = useRouter()
+const pwdFileInput = ref(null)
 
 const POOL_NAMES = ['A', 'B', 'C', 'D', 'E']
 const allAccounts = computed(function () {
@@ -51,6 +53,30 @@ const loginStateText = computed(function () {
       (st.current ? ' · ' + st.current : '')
   }
   return '就绪：' + ready.value + ' / ' + visibleAccounts.value.length
+})
+function loginLevel(msg) {
+  const m = String(msg || '')
+  if (/✗|登录失败|登录超时|登录异常/.test(m)) return 'error'
+  if (/✓|✅|登录成功|成功 \d+s/.test(m)) return 'ok'
+  if (/已停止|取消/.test(m)) return 'warn'
+  return 'info'
+}
+const loginRows = computed(function () {
+  const logs = Array.isArray(store.loginStatus && store.loginStatus.logs)
+    ? store.loginStatus.logs
+    : []
+  return logs.slice().reverse().map(function (l) {
+    const sec = Number(l && l.ts)
+    const msg = String((l && l.msg) || '')
+    return {
+      ts: Number.isFinite(sec) ? (sec > 1e12 ? sec : sec * 1000) : Date.now(),
+      level: loginLevel(msg),
+      msg: msg,
+      category: '账号',
+      key: 'account',
+      scope: 'account'
+    }
+  })
 })
 async function saveAccountsConfig() {
   if (saving.value) return
@@ -191,19 +217,48 @@ async function doUnfreeze() {
   if (r && r.msg) toast(r.msg, r.ok === false ? 'bad' : 'ok', 3200)
 }
 async function doRelogin() {
+  const phones = needSel()
+  if (!phones) return
   const r = await store.reloginExpired({
-    pool: store._ui.loginPool,
+    phones: phones,
     timeout: store._ui.loginTimeout
   })
   if (r && r.msg) toast(r.msg, r.ok === false ? 'warn' : 'ok', 3200)
 }
-async function doPwdLogin() {
-  const r = await store.pwdLogin({
-    pool: store._ui.loginPool,
-    skip: store._ui.loginSkip !== false,
-    timeout: store._ui.loginTimeout
-  })
-  if (r && r.msg) toast(r.msg, r.ok === false ? 'bad' : 'ok', 3200)
+function doPwdLogin() {
+  if (store.loginRunning) return
+  if (pwdFileInput.value) pwdFileInput.value.click()
+}
+async function onPwdFileChange(ev) {
+  const input = ev && ev.target
+  const file = input && input.files && input.files[0]
+  if (input) input.value = ''
+  if (!file) return
+  if (store.loginRunning) return
+  try {
+    const dataUrl = await new Promise(function (resolve, reject) {
+      const fr = new FileReader()
+      fr.onload = function () { resolve(String(fr.result || '')) }
+      fr.onerror = function () { reject(new Error('读取文件失败')) }
+      fr.readAsDataURL(file)
+    })
+    const b64 = dataUrl.indexOf(',') >= 0 ? dataUrl.slice(dataUrl.indexOf(',') + 1) : ''
+    if (!b64) {
+      toast('账号文件为空', 'bad', 3000)
+      return
+    }
+    const r = await store.pwdLogin({
+      pool: store._ui.loginPool,
+      skip: store._ui.loginSkip !== false,
+      timeout: store._ui.loginTimeout,
+      file_b64: b64,
+      filename: file.name
+    })
+    if (r && r.msg) toast(r.msg, r.ok === false ? 'bad' : 'ok', 3200)
+    if (r && r.ok) await store.syncLoginStatus()
+  } catch (e) {
+    toast('密码登录失败：' + String((e && e.message) || e), 'bad', 3500)
+  }
 }
 async function doStop() {
   const r = await store.loginStop()
@@ -292,7 +347,7 @@ async function doRefresh() {
               <button
                 class="btn primary"
                 :disabled="store.loginRunning"
-                title="使用 data/accounts.json 中已入库的密码，按号池批量登录；每号约 10~13 秒。"
+                title="选择 txt（每行：手机号----密码），自动导入 data/accounts.json 并按号池批量登录；每号约 10~13 秒。"
                 @click="doPwdLogin"
               >
                 ⚡ 密码登录（批量·全自动）
@@ -309,10 +364,10 @@ async function doRefresh() {
               <button
                 class="btn sm"
                 :disabled="store.loginRunning"
-                title="自动找出登录态已过期的号，用 data/accounts.json 里已入库的密码批量重登。"
+                title="重登选中的登录态过期号码；不是登录态过期的号码会跳过。"
                 @click="doRelogin"
               >
-                ♻ 复活重登（登录态过期）
+                ♻ 复活重登
               </button>
             </div>
           </div>
@@ -357,5 +412,24 @@ async function doRefresh() {
         </table>
       </div>
     </div>
+
+    <div class="card mt-2">
+      <div class="card-head">
+        <h3>事件流</h3>
+        <span class="sub">账号登录</span>
+        <div class="spacer"></div>
+        <span class="dim2 small">{{ loginRows.length }} 条</span>
+      </div>
+      <div class="logs" style="max-height: 360px">
+        <LogLines :rows="loginRows" />
+      </div>
+    </div>
   </div>
+  <input
+    ref="pwdFileInput"
+    type="file"
+    accept=".txt,text/plain"
+    style="display: none"
+    @change="onPwdFileChange"
+  />
 </template>

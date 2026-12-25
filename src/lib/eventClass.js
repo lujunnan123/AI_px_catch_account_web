@@ -1,7 +1,8 @@
-// 事件流分类：把同一份后端事件按来源拆成监控流 / 支付下单流。
+// 事件流分类：把同一份后端事件按来源拆成监控流 / 账号流 / 支付下单流。
 // scope=monitor：上架、跳过、监控运行状态与抓取异常
 // scope=order：  命中、赛马预热、锁单、支付
-// scope=system： 配置、账号登录等，不出现在监控/支付事件流
+// scope=account：账号登录与账号池管理
+// scope=system： 配置等系统事件
 
 const CATEGORY = {
   listing: { key: 'listing', category: '上架', scope: 'monitor' },
@@ -11,8 +12,23 @@ const CATEGORY = {
   warm: { key: 'warm', category: '预热', scope: 'order' },
   order: { key: 'order', category: '下单', scope: 'order' },
   pay: { key: 'pay', category: '支付', scope: 'order' },
+  account: { key: 'account', category: '账号', scope: 'account' },
   system: { key: 'system', category: '系统', scope: 'system' }
 }
+
+const ACCOUNT_TEXT = [
+  /开始登录/,
+  /登录成功|登录失败|登录超时|登录异常/,
+  /批量密码登录|复活重登|登录任务/,
+  /已加入号池|号池平均分配|成功账号回写号池/,
+  /没有可登录账号|没有需要复活重登的账号/,
+  /已冻结 \d+ 个账号|已解冻 \d+ 个账号|已解除 \d+ 个账号的冷却|已从号码池删除 \d+ 个账号/,
+  /导入完成.*(新增|重复跳过).*账号/,
+  /^\s*\d{3}\*{4}\d{4}\s+[✅✗✓]/,
+  /cookie \d+ 条 token=/,
+  /登录页出现 WAF/,
+  /^\[\d+\/\d+\]\s+\d{11}\s+开始登录/
+]
 
 const MONITOR_TEXT = [
   /^监控/,
@@ -84,6 +100,7 @@ export function classifyEvent(e) {
   else if (kind === 'hit') cat = CATEGORY.hit
   else if (kind === 'order') cat = CATEGORY.order
   else if (kind === 'pay') cat = CATEGORY.pay
+  else if (kind === 'account' || matches(ACCOUNT_TEXT, text)) cat = CATEGORY.account
   else if (matches(MONITOR_TEXT, text)) cat = CATEGORY.monitor
   else if (matches(WARM_TEXT, text)) cat = CATEGORY.warm
   else if (/命中/.test(text)) cat = CATEGORY.hit

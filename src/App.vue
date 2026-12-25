@@ -28,7 +28,7 @@ const needWarm = computed(function () {
   const lanes = Array.isArray(store.runtime.raceLanes) ? store.runtime.raceLanes : []
   const ready = Number(store.runtime.slots) || 0
   const target = Math.max(1, Number(store.config && store.config.race && store.config.race.pool_size) || 1)
-  return !lanes.length || ready < target || !!store.warmRunning
+  return !store.warmRunning && (!lanes.length || ready < target)
 })
 function raceWarmPayload() {
   const race = store.config && store.config.race ? JSON.parse(JSON.stringify(store.config.race)) : {}
@@ -50,6 +50,8 @@ async function togglePower() {
       await store.tick()
       return
     }
+    // 对齐 GUI toggle_monitor：启动监控前先把当前页面配置保存到服务器
+    await store.saveConfig()
     const start = await store.runAction('start_monitor')
     store.afterAction(start)
     if (!start || start.ok === false) {

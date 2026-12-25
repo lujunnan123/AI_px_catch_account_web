@@ -81,6 +81,10 @@ export const useAppStore = defineStore('app', {
       if (!r || typeof r !== 'object') return
       if (typeof r.running === 'boolean') this.runtime.running = r.running
       if (typeof r.paused === 'boolean') this.runtime.paused = r.paused
+      if (typeof r.run_since === 'number') {
+        const sec = Number(r.run_since)
+        this.runtime.since = sec > 1e9 ? Math.round(sec * 1000) : 0
+      }
     },
     async syncLogs() {
       if (!api.online) return false
@@ -152,7 +156,9 @@ export const useAppStore = defineStore('app', {
           start_monitor: ['POST', '/api/monitor/start', '监控已启动'],
           stop_monitor: ['POST', '/api/monitor/stop', '监控已停止'],
           warm_pool: ['POST', '/api/race/warm', '赛马会话池预热完成'],
-          sim_order: ['POST', '/api/sim-order', '模拟下单完成']
+          sim_order: ['POST', '/api/sim-order', '模拟下单完成'],
+          ding_test: ['POST', '/api/ding/test', '钉钉成功推送测试已发送'],
+          ding_test_fail: ['POST', '/api/ding/test-fail', '钉钉失败推送测试已发送']
         }
         if (apiMap[action]) {
           if (!api.online) await probe()
@@ -162,7 +168,7 @@ export const useAppStore = defineStore('app', {
           const isWarm = action === 'warm_pool'
           if (isWarm) this.warmRunning = true
           try {
-            const body = action === 'warm_pool' ? (payload || {}) : {}
+            const body = (action === 'warm_pool' || action === 'ding_test' || action === 'ding_test_fail') ? (payload || {}) : {}
             const r = await this.callApi(apiMap[action][0], apiMap[action][1], body)
             if (r && typeof r === 'object') {
               api.online = true
@@ -517,17 +523,22 @@ export const useAppStore = defineStore('app', {
     async reloginExpired(opts) {
       const o = opts || {}
       return this._accountPost('/api/accounts/relogin', {
-        pool: o.pool || 'all',
+        phones: o.phones || [],
         timeout: Number(o.timeout) || 180
       })
     },
     async pwdLogin(opts) {
       const o = opts || {}
-      return this._accountPost('/api/accounts/login', {
+      const body = {
         pool: o.pool || 'all',
         skip: o.skip !== false,
         timeout: Number(o.timeout) || 180
-      })
+      }
+      if (o.file_b64) {
+        body.file_b64 = o.file_b64
+        body.filename = o.filename || 'accounts.txt'
+      }
+      return this._accountPost('/api/accounts/login', body)
     },
     async loginStop() {
       return this._accountPost('/api/accounts/login/stop', {})
@@ -538,6 +549,10 @@ export const useAppStore = defineStore('app', {
       const rt = this.runtime
       if (!j || typeof j !== 'object') return
       if (typeof j.rounds === 'number') rt.rounds = j.rounds
+      if (typeof j.run_since === 'number') {
+        const sec = Number(j.run_since)
+        rt.since = sec > 1e9 ? Math.round(sec * 1000) : 0
+      }
       if (typeof j.hits === 'number') rt.hits = j.hits
       if (typeof j.seen === 'number') rt.seen = j.seen
       if (typeof j.paid === 'number') rt.paid = j.paid
