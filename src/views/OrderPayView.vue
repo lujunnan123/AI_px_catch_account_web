@@ -378,11 +378,10 @@ function exportOrders() {
     <div class="card mt-2">
       <div class="card-head">
         <h3>事件流</h3>
-        <span class="sub">仅支付下单</span>
         <div class="spacer"></div>
         <button class="btn ghost sm" @click="copyChain">复制</button>
       </div>
-      <div class="logs" id="chainLog" style="flex: 1; min-height: 0; max-height: none">
+      <div class="logs order-event-log" id="chainLog">
         <LogLines :rows="orderRows" />
       </div>
     </div>
@@ -425,5 +424,12 @@ function exportOrders() {
 }
 .risk-retry-grid {
   margin-top: 8px;
+}
+.order-event-log {
+  min-height: 160px;
+  max-height: 360px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
 }
 </style>

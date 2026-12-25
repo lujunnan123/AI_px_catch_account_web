@@ -542,6 +542,16 @@ export const useAppStore = defineStore('app', {
       if (typeof j.seen === 'number') rt.seen = j.seen
       if (typeof j.paid === 'number') rt.paid = j.paid
       if (typeof j.errors === 'number') rt.errors = j.errors
+      if (j.crawl_stats && typeof j.crawl_stats === 'object') {
+        const cs = j.crawl_stats
+        rt.crawlStats = {
+          scraped: Number(cs.scraped) || 0,
+          total: Number(cs.total) || 0,
+          cancelled: Number(cs.cancelled) || 0,
+          paid: Number(cs.paid) || 0,
+          other: Number(cs.other) || 0
+        }
+      }
       // 锁单数：新后端给 orders_count；兼容旧后端（orders 是最后 80 单的列表）
       if (typeof j.orders_count === 'number') rt.orders = j.orders_count
       else if (typeof j.orders === 'number') rt.orders = j.orders
@@ -553,6 +563,18 @@ export const useAppStore = defineStore('app', {
         rt.p95 = typeof j.latency.p95 === 'number' ? j.latency.p95 : rt.p95
         if (typeof j.latency.slots === 'number') rt.slots = j.latency.slots
         if (typeof j.latency.sessions === 'number') rt.sessions = j.latency.sessions
+        if (Array.isArray(j.latency.slots)) {
+          rt.lanes = j.latency.slots.map(function (l, i) {
+            const idx = Number(l && l.idx)
+            const warm = Number(l && (l.ms != null ? l.ms : l.warm_ms))
+            return {
+              name: String((l && l.name) || ('L' + (Number.isFinite(idx) ? idx + 1 : i + 1))),
+              proxy: String(l && (l.proxy || '') || ''),
+              ready: !!(l && (l.alive != null ? l.alive : l.ready)),
+              ms: Number.isFinite(warm) ? warm : 0
+            }
+          })
+        }
         rt.latency.push(rt.p50)
         if (rt.latency.length > 60) rt.latency.shift()
       }

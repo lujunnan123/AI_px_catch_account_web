@@ -239,6 +239,7 @@ export function defaultState() {
     runtime: {
       running: true, paused: false, dryRun: false, since: Date.now() - 42 * 60 * 1000,
       rounds: 1842, roundMs: 286, seen: 168, hits: 5, orders: 4, paid: 3, errors: 2,
+      crawlStats: { scraped: 168, total: 5, cancelled: 0, paid: 3, other: 2 },
       lanes: defaultLanes(),
       raceLanes: [],
       p50: 212, p95: 480, n: 1842, sessions: 3, slots: 3,

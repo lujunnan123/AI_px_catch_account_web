@@ -23,19 +23,78 @@ onBeforeUnmount(function () {
 const running = computed(function () {
   return store.runtime.running && !store.runtime.paused
 })
+const runState = computed(function () {
+  if (running.value) return 'running'
+  if (store.runtime.running && store.runtime.paused) return 'paused'
+  return 'stopped'
+})
 const statusText = computed(function () {
-  return running.value ? '运行中' : store.runtime.paused ? '已暂停' : '已停止'
+  return runState.value === 'running' ? '运行中' : runState.value === 'paused' ? '已暂停' : '已停止'
 })
 const statusCls = computed(function () {
-  return running.value ? 'ok' : store.runtime.paused ? 'warn' : 'bad'
+  return runState.value === 'running' ? 'ok' : runState.value === 'paused' ? 'warn' : 'bad'
 })
 const uptime = computed(function () {
   return store.runtime.running ? (nowTs.value - store.runtime.since) / 1000 : 0
 })
-const paidRate = computed(function () {
-  return store.runtime.orders ? Math.round((store.runtime.paid / store.runtime.orders) * 100) : 0
+const crawlStats = computed(function () {
+  const c = store.runtime.crawlStats
+  if (c && typeof c === 'object') {
+    return {
+      scraped: Number(c.scraped) || 0,
+      total: Number(c.total) || 0,
+      cancelled: Number(c.cancelled) || 0,
+      paid: Number(c.paid) || 0,
+      other: Number(c.other) || 0
+    }
+  }
+  const hits = Number(rt.hits) || 0
+  const paid = Number(rt.paid) || 0
+  return {
+    scraped: Number(rt.seen) || 0,
+    total: hits,
+    cancelled: 0,
+    paid: paid,
+    other: Math.max(0, hits - paid)
+  }
 })
 const al = computed(function () { return store.alipay || {} })
+
+function agoText(ts) {
+  if (!ts) return ''
+  const m = Math.round((Date.now() - ts) / 60000)
+  if (m < 1) return '刚刚'
+  if (m < 60) return m + ' 分钟前'
+  return Math.round(m / 60) + ' 小时前'
+}
+const cashierUrl = computed(function () {
+  const cfgUrl = (store.config && store.config.alipay && store.config.alipay.cashier_url) || ''
+  if (api.online) return cfgUrl
+  return al.value.cashierUrl || cfgUrl
+})
+const linkSub = computed(function () {
+  if (!cashierUrl.value) return '点「模拟下单取链接」获取'
+  const sess = (String(cashierUrl.value).split('session=')[1] || '').slice(0, 14)
+  return 'session ' + (sess || '—') + (al.value.cashierSavedAt ? ' · ' + agoText(al.value.cashierSavedAt) : '')
+})
+const monitorLanes = computed(function () {
+  return Array.isArray(rt.lanes) ? rt.lanes : []
+})
+const monitorReady = computed(function () {
+  return monitorLanes.value.filter(function (l) { return l && l.ready }).length
+})
+const raceLanes = computed(function () {
+  return Array.isArray(rt.raceLanes) ? rt.raceLanes : []
+})
+const raceReady = computed(function () {
+  if (raceLanes.value.length) {
+    return raceLanes.value.filter(function (l) { return l && l.ready }).length
+  }
+  return Number(rt.slots) || 0
+})
+const raceTotal = computed(function () {
+  return Math.max(0, Math.min(20, Number(store.config && store.config.race && store.config.race.pool_size) || 0))
+})
 
 const EVENT_LABEL = { hit: '命中', new: '上架', order: '锁单', pay: '支付', skip: '跳过', error: '错误' }
 function evLabel(k) {
@@ -66,7 +125,7 @@ const health = computed(function () {
     <div class="sec">
       <div class="sec-head">
         <h3>运行概览</h3>
-        <span class="sub">当前运行状态与核心计数</span>
+        <span class="sub">当前运行状态与爬取命中统计</span>
         <div class="spacer"></div>
         <span class="badge" :class="statusCls">{{ statusText }}</span>
       </div>
@@ -74,34 +133,34 @@ const health = computed(function () {
         <div class="grid metrics">
           <StatCard label="运行状态" :value="statusText" :sub="'已运行 ' + fmtDur(uptime)" :cls="statusCls" />
           <StatCard label="轮询次数" :value="fmtNum(rt.rounds)" :sub="'单轮 ' + (rt.roundMs || 0) + ' ms'" cls="acc" />
-          <StatCard label="命中" :value="fmtNum(rt.hits)" :sub="'新上架 ' + fmtNum(rt.seen)" cls="acc" />
-          <StatCard label="锁单" :value="fmtNum(rt.orders)" :sub="'已支付 ' + fmtNum(rt.paid)" cls="acc" />
-          <StatCard label="已支付" :value="fmtNum(rt.paid)" :sub="'支付率 ' + paidRate + '%'" cls="ok" />
-          <StatCard label="错误" :value="fmtNum(rt.errors)" sub="累计错误计数" :cls="rt.errors ? 'bad' : ''" />
+          <StatCard label="爬取总数" :value="fmtNum(crawlStats.scraped)" sub="按商品 ID 去重 · 不含启动存量" cls="acc" />
+          <StatCard label="命中数" :value="fmtNum(crawlStats.total)" sub="写入的命中记录" cls="acc" />
+          <StatCard label="取消数" :value="fmtNum(crawlStats.cancelled)" sub="平台交易状态已取消" :cls="crawlStats.cancelled ? 'warn' : ''" />
+          <StatCard label="支付成功" :value="fmtNum(crawlStats.paid)" sub="已确认成交" cls="ok" />
+          <StatCard label="其他未成交" :value="fmtNum(crawlStats.other)" sub="失败 / 已售 / 未确认支付" :cls="crawlStats.other ? 'warn' : ''" />
         </div>
       </div>
     </div>
 
-    <!-- 实时概况 -->
+    <!-- 健康状态 -->
     <div class="sec">
       <div class="sec-head">
-        <h3>实时概况</h3>
-        <span class="sub">延迟 / 会话 / 支付宝资源快照</span>
+        <h3>健康状态</h3>
+        <span class="sub">轮询延迟 / 代理 / 支付宝资源</span>
       </div>
       <div class="sec-body">
         <div class="grid metrics">
-          <StatCard label="新上架" :value="fmtNum(rt.seen)" sub="累计看到" cls="acc" />
           <StatCard
-            label="轮询延迟 p50"
+            label="轮询延迟"
             :value="(rt.p50 || 0) + ' ms'"
             :sub="'p95 ' + (rt.p95 || 0) + ' ms'"
             :cls="rt.p50 > 800 ? 'bad' : rt.p50 > 500 ? 'warn' : 'acc'"
           />
-          <StatCard label="会话池" :value="(rt.slots || 0) + ' / ' + (rt.sessions || 0)" sub="席位就绪" cls="acc" />
           <StatCard
-            label="代理池"
-            :value="(rt.proxyPool ? rt.proxyPool.size : 0) + ' 个'"
-            :sub="'最快 ' + (rt.proxyPool && rt.proxyPool.fastestMs ? rt.proxyPool.fastestMs + ' ms' : '-')"
+            label="监测代理"
+            :value="monitorReady + ' / ' + monitorLanes.length"
+            sub="爬虫代理"
+            :cls="monitorLanes.length && monitorReady === monitorLanes.length ? 'ok' : 'warn'"
           />
           <StatCard
             label="支付宝 CK"
@@ -110,10 +169,16 @@ const health = computed(function () {
             :cls="al.ckCount ? 'acc' : 'warn'"
           />
           <StatCard
-            label="设备指纹"
-            :value="al.envBytes ? al.envBytes + ' B' : '未抓取'"
-            :sub="al.envBytes ? (al.envAgeMin || 0) + ' 分钟前' : '需要真收银台页'"
-            :cls="al.envBytes ? 'acc' : 'warn'"
+            label="收银台链接"
+            :value="cashierUrl ? '已就绪' : '未获取'"
+            :sub="linkSub"
+            :cls="cashierUrl ? 'acc' : 'warn'"
+          />
+          <StatCard
+            label="下单代理"
+            :value="raceReady + ' / ' + raceTotal"
+            sub="赛马会话池"
+            :cls="raceTotal && raceReady === raceTotal ? 'ok' : 'warn'"
           />
         </div>
       </div>
