@@ -7,6 +7,7 @@ import { classifyEvent } from '../lib/eventClass.js'
 import PageHead from '../components/PageHead.vue'
 import StatCard from '../components/StatCard.vue'
 import SparkLine from '../components/SparkLine.vue'
+import DualSparkLine from '../components/DualSparkLine.vue'
 
 const store = useAppStore()
 const router = useRouter()
@@ -194,61 +195,87 @@ const health = computed(function () {
       </div>
     </div>
 
-    <!-- 趋势 + 关键配置 -->
+    <!-- 延迟趋势：轮询请求延迟 + 上架→发现检测延迟 -->
     <div class="grid cols-2" style="margin-bottom: 16px">
       <div class="sec" style="margin-bottom: 0">
         <div class="sec-head">
           <h3>轮询延迟趋势</h3>
-          <span class="sub">p50（最近 30 轮）</span>
+          <span class="sub">p50 · 列表接口单次请求耗时（最近 60 次采样）</span>
           <div class="spacer"></div>
           <span class="badge" :class="rt.p50 > 800 ? 'bad' : rt.p50 > 500 ? 'warn' : 'ok'">{{ rt.p50 || 0 }} ms</span>
         </div>
         <div class="sec-body">
           <SparkLine :data="rt.latency" />
-          <div class="row mt-2 dim small"><span>30 轮前</span><div class="spacer"></div><span>现在</span></div>
+          <div class="row mt-2 dim small"><span>更早采样</span><div class="spacer"></div><span>现在</span></div>
+          <div class="chart-note">
+            注：p50 统计的是监控列表接口<strong>单次请求耗时</strong>的中位数（毫秒，后端 latency.p50），每 2 秒采样一次、最多展示 60 个点；不是整轮耗时，也不是「上架→发现」延迟。多会话模式下每个点取当前会话累计请求样本的中位数。
+          </div>
         </div>
       </div>
 
       <div class="sec" style="margin-bottom: 0">
         <div class="sec-head">
-          <h3>关键配置</h3>
-          <span class="sub">当前运行的参数快照</span>
+          <h3>检测延迟趋势</h3>
+          <span class="sub">P50 / P90 · 上架→发现（最近 60 次采样）</span>
           <div class="spacer"></div>
-          <button class="btn ghost sm" @click="router.push('/monitor')">去修改</button>
+          <span class="badge acc">P50 {{ fmtNum(Math.round(rt.detectP50 || 0)) }} ms</span>
+          <span class="badge warn">P90 {{ fmtNum(Math.round(rt.detectP90 || 0)) }} ms</span>
         </div>
-        <div class="sec-body" style="padding: 10px 0 6px">
-          <div class="table-wrap" style="max-height: none">
-            <table class="tbl">
-              <thead><tr><th>项目</th><th>当前值</th><th>说明</th></tr></thead>
-              <tbody>
-                <tr>
-                  <td>目标游戏</td>
-                  <td>{{ store.config.target.game_name }} <span class="mono dim">#{{ store.config.target.game_id }}</span></td>
-                  <td class="dim">价格区间 {{ fmtMoney(store.config.target.price_min) }} ~ {{ fmtMoney(store.config.target.price_max) }}</td>
-                </tr>
-                <tr>
-                  <td>轮询</td>
-                  <td>{{ store.config.poll.interval_ms }} ms / 并发 {{ store.config.poll.tabs }}</td>
-                  <td class="dim">L3 深翻页 {{ (store.config.poll.unlimited && store.config.poll.unlimited.l3_every_n_rounds) || 10 }} 轮/次</td>
-                </tr>
-                <tr>
-                  <td>下单通道</td>
-                  <td>{{ store.config.order.channel }}</td>
-                  <td class="dim">{{ store.config.order.dry_run ? '干跑' : '真实下单' }}</td>
-                </tr>
-                <tr>
-                  <td>赛马会话池</td>
-                  <td>{{ store.config.race.pool_size }} 席位</td>
-                  <td class="dim">自动付款 {{ store.config.alipay.auto_pay ? '开启' : '关闭' }}</td>
-                </tr>
-                <tr>
-                  <td>钉钉通知</td>
-                  <td>{{ store.config.notify.dingtalk.enabled ? '开启' : '关闭' }}</td>
-                  <td class="dim">{{ store.config.notify.dingtalk.webhook ? '已配置 webhook' : '未配置' }}</td>
-                </tr>
-              </tbody>
-            </table>
+        <div class="sec-body">
+          <DualSparkLine :p50="rt.detectLatency || []" :p90="rt.detectP90Latency || []" />
+          <div class="row mt-2 dim small"><span>更早采样</span><div class="spacer"></div><span>现在</span></div>
+          <div class="chart-legend">
+            <span><i class="legend-dot p50"></i>P50</span>
+            <span><i class="legend-dot p90"></i>P90</span>
+            <span class="dim">样本 {{ fmtNum(rt.detectN || 0) }}</span>
           </div>
+          <div class="chart-note">
+            注：检测延迟 = 商品真正上架 → 被监控发现（total_ms，毫秒）；只统计取得 shelveUpTime 的新货，排除老货和无上架时间的样本。每 2 秒采样一次、最多展示 60 个点。
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 关键配置 -->
+    <div class="sec" style="margin-bottom: 16px">
+      <div class="sec-head">
+        <h3>关键配置</h3>
+        <span class="sub">当前运行的参数快照</span>
+        <div class="spacer"></div>
+        <button class="btn ghost sm" @click="router.push('/monitor')">去修改</button>
+      </div>
+      <div class="sec-body" style="padding: 10px 0 6px">
+        <div class="table-wrap" style="max-height: none">
+          <table class="tbl">
+            <thead><tr><th>项目</th><th>当前值</th><th>说明</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>目标游戏</td>
+                <td>{{ store.config.target.game_name }} <span class="mono dim">#{{ store.config.target.game_id }}</span></td>
+                <td class="dim">价格区间 {{ fmtMoney(store.config.target.price_min) }} ~ {{ fmtMoney(store.config.target.price_max) }}</td>
+              </tr>
+              <tr>
+                <td>轮询</td>
+                <td>{{ store.config.poll.interval_ms }} ms / 并发 {{ store.config.poll.tabs }}</td>
+                <td class="dim">L3 深翻页 {{ (store.config.poll.unlimited && store.config.poll.unlimited.l3_every_n_rounds) || 10 }} 轮/次</td>
+              </tr>
+              <tr>
+                <td>下单通道</td>
+                <td>{{ store.config.order.channel }}</td>
+                <td class="dim">{{ store.config.order.dry_run ? '干跑' : '真实下单' }}</td>
+              </tr>
+              <tr>
+                <td>赛马会话池</td>
+                <td>{{ store.config.race.pool_size }} 席位</td>
+                <td class="dim">自动付款 {{ store.config.alipay.auto_pay ? '开启' : '关闭' }}</td>
+              </tr>
+              <tr>
+                <td>钉钉通知</td>
+                <td>{{ store.config.notify.dingtalk.enabled ? '开启' : '关闭' }}</td>
+                <td class="dim">{{ store.config.notify.dingtalk.webhook ? '已配置 webhook' : '未配置' }}</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
     </div>
@@ -294,3 +321,24 @@ const health = computed(function () {
 
   </div>
 </template>
+
+<style scoped>
+.chart-note {
+  margin-top: 8px;
+  color: var(--dim-2);
+  font-size: 11px;
+  line-height: 1.65;
+}
+.chart-note strong { color: var(--dim); font-weight: 600; }
+.chart-legend {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 8px;
+  color: var(--dim);
+  font-size: 11px;
+}
+.legend-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: 0; }
+.legend-dot.p50 { background: var(--acc); }
+.legend-dot.p90 { background: var(--warn); }
+</style>

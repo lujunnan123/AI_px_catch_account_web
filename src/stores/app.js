@@ -597,6 +597,20 @@ export const useAppStore = defineStore('app', {
         rt.latency.push(rt.p50)
         if (rt.latency.length > 60) rt.latency.shift()
       }
+      if (j.detect_latency && typeof j.detect_latency.p50 === 'number') {
+        rt.detectP50 = j.detect_latency.p50
+        rt.detectP90 = typeof j.detect_latency.p90 === 'number' ? j.detect_latency.p90 : 0
+        rt.detectN = typeof j.detect_latency.n === 'number' ? j.detect_latency.n : 0
+        if (!Array.isArray(rt.detectLatency)) rt.detectLatency = []
+        if (!Array.isArray(rt.detectP90Latency)) rt.detectP90Latency = []
+        // 监控停止时不追加，避免图表被重复的旧值拉成一条直线
+        if (rt.detectN > 0 && j.running !== false && !j.paused) {
+          rt.detectLatency.push(rt.detectP50)
+          rt.detectP90Latency.push(rt.detectP90)
+          if (rt.detectLatency.length > 60) rt.detectLatency.shift()
+          if (rt.detectP90Latency.length > 60) rt.detectP90Latency.shift()
+        }
+      }
       if (j.proxy_pool && typeof j.proxy_pool === 'object') {
         rt.proxyPool = {
           size: j.proxy_pool.size || 0,
@@ -706,6 +720,17 @@ export const useAppStore = defineStore('app', {
       rt.n += 1
       rt.latency.push(rt.p50)
       if (rt.latency.length > 60) rt.latency.shift()
+      const d50 = Math.max(3000, Math.round((Number(rt.detectP50) || 6000) + (Math.random() - 0.5) * 160))
+      const d90 = Math.max(d50, Math.round((Number(rt.detectP90) || 7800) * 0.9 + (d50 + 1500) * 0.1))
+      rt.detectP50 = d50
+      rt.detectP90 = d90
+      rt.detectN = (Number(rt.detectN) || 0) + 1
+      if (!Array.isArray(rt.detectLatency)) rt.detectLatency = []
+      if (!Array.isArray(rt.detectP90Latency)) rt.detectP90Latency = []
+      rt.detectLatency.push(d50)
+      rt.detectP90Latency.push(d90)
+      if (rt.detectLatency.length > 60) rt.detectLatency.shift()
+      if (rt.detectP90Latency.length > 60) rt.detectP90Latency.shift()
       this.persist()
     },
     tick() {

@@ -242,6 +242,9 @@ export function defaultState() {
       raceLanes: [],
       p50: 212, p95: 480, n: 1842, sessions: 3, slots: 3,
       latency: [220, 241, 198, 260, 235, 281, 248, 210, 305, 262, 231, 244, 288, 252, 236, 270, 259, 240, 232, 266, 250, 274, 238, 247, 261, 229, 283, 255, 243, 268],
+      detectP50: 6051, detectP90: 7820, detectN: 69,
+      detectLatency: [6050, 5980, 6120, 5950, 6210, 6040, 6100, 5990, 6150, 6030, 6051],
+      detectP90Latency: [7820, 7700, 7950, 7680, 8010, 7860, 7900, 7720, 7850, 7680, 7820],
       proxyPool: { size: 2, fastestMs: 96, stats: { ok: 18, fail: 1 } }
     },
     config: defaultConfig(),
