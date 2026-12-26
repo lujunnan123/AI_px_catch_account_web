@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { NAV } from './router/index.js'
 import { useAppStore } from './stores/app.js'
-import { api, theme, toggleTheme, fmtTime, fmtNum, toast, VERSION } from './lib/core.js'
+import { api, apiBaseGet, theme, toggleTheme, fmtTime, fmtNum, toast, VERSION } from './lib/core.js'
 import ToastHost from './components/ToastHost.vue'
 import ModalHost from './components/ModalHost.vue'
 
@@ -19,6 +19,7 @@ const runState = computed(function () {
   return 'stopped'
 })
 const powerBusy = ref(false)
+const exportingRecords = ref(false)
 const powerAction = ref('')
 const powerLabel = computed(function () {
   if (powerBusy.value) return powerAction.value === 'stop' ? '停止中…' : '启动中…'
@@ -76,6 +77,46 @@ const current = computed(() => {
 function onToggleTheme() {
   const t = toggleTheme()
   toast('已切换为' + (t === 'dark' ? '深色' : '浅色') + '主题', 'ok', 1600)
+}
+
+async function exportRecords() {
+  if (exportingRecords.value) return
+  if (!api.online) {
+    toast('后端未连接，无法导出记录', 'warn')
+    return
+  }
+  exportingRecords.value = true
+  try {
+    const r = await fetch(apiBaseGet() + '/api/records/export?days=1', { cache: 'no-store' })
+    if (!r.ok) {
+      let msg = 'HTTP ' + r.status
+      try {
+        const j = await r.json()
+        if (j && (j.detail || j.msg)) msg = String(j.detail || j.msg)
+      } catch (e) { /* keep status */ }
+      throw new Error(msg)
+    }
+    const blob = await r.blob()
+    const d = new Date()
+    const p = function (n) { return String(n).padStart(2, '0') }
+    const stamp = '' + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' +
+      p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds())
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = '抢号记录-' + stamp + '.xlsx'
+    document.body.appendChild(a)
+    a.click()
+    setTimeout(function () {
+      URL.revokeObjectURL(url)
+      a.remove()
+    }, 500)
+    toast('记录已导出', 'ok')
+  } catch (e) {
+    toast('导出记录失败：' + String((e && e.message) || e), 'bad', 3500)
+  } finally {
+    exportingRecords.value = false
+  }
 }
 
 let tickTimer = null
@@ -138,6 +179,12 @@ watch(
         <h1>{{ current?.meta.label }}</h1>
         <span class="crumb">{{ current?.meta.desc }}</span>
         <div class="spacer"></div>
+        <button
+          class="btn ghost sm"
+          :disabled="exportingRecords || !api.online"
+          title="导出命中记录与完整爬取表格（Excel）"
+          @click="exportRecords"
+        >{{ exportingRecords ? '导出中…' : '导出记录' }}</button>
         <button
           class="btn sm"
           :class="running ? 'danger' : 'primary'"

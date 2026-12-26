@@ -264,6 +264,8 @@ export const useAppStore = defineStore('app', {
       const j = await this.callApi('GET', '/api/config')
       if (!j || typeof j !== 'object' || Array.isArray(j)) return false
       this.config = deepMerge(this.config, j)
+      if (!this.config.poll || typeof this.config.poll !== 'object') this.config.poll = {}
+      this.config.poll.fetch_mode = 'unlimited'
       if (this.config.alipay) {
         this.alipay.cashierUrl = this.config.alipay.cashier_url || ''
       }
@@ -280,6 +282,8 @@ export const useAppStore = defineStore('app', {
     async saveConfig() {
       if (!api.online) await probe()
       if (this.config.target) this.config.target.game_id = String(this.config.target.game_id ?? '')
+      if (!this.config.poll || typeof this.config.poll !== 'object') this.config.poll = {}
+      this.config.poll.fetch_mode = 'unlimited'
       this.persistNow()
       if (!api.online) {
         toast('配置已保存到本地（离线模式，服务器未连接）', 'ok')

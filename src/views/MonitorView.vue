@@ -58,12 +58,9 @@ const loginFilter = computed({
   }
 })
 
-const fm = computed(function () {
-  return String(store.config.poll.fetch_mode || 'browser')
-})
-const mk = computed(function () {
-  if (fm.value === 'unlimited') return 'unlimited'
-  return fm.value === 'http' || fm.value === 'interleave' ? 'interleave' : 'browser'
+const ul = computed(function () {
+  const p = store.config.poll || {}
+  return (p && p.unlimited) || {}
 })
 function ensureModeBlock(key) {
   const p = store.config.poll
@@ -77,87 +74,72 @@ function ensureProxyPool() {
 }
 const mSess = computed(function () {
   const c = store.config
-  const block = c.poll[mk.value] || {}
+  const block = ul.value
   const v = block.sessions
   if (v !== undefined && v !== null && v !== '') return v
   return (c.proxy.pool && c.proxy.pool.sessions) || 3
 })
 const mTtl = computed(function () {
   const c = store.config
-  const block = c.poll[mk.value] || {}
+  const block = ul.value
   return block.ttl_sec || (c.proxy.pool && c.proxy.pool.ttl_sec) || 0
 })
 const mInterval = computed(function () {
   const c = store.config
-  const block = c.poll[mk.value] || {}
+  const block = ul.value
   const v = block.interval_ms
   return v !== undefined && v !== null && v !== '' ? v : (c.poll.interval_ms ?? 1400)
 })
 const mPageSize = computed(function () {
   const c = store.config
-  const block = c.poll[mk.value] || {}
+  const block = ul.value
   const v = block.page_size
   return v !== undefined && v !== null && v !== '' ? v : (c.poll.page_size ?? 16)
 })
 
-/* 会话数：读取当前抓取方式的实际值；浏览器/交错模式仍保持“共同参数”写入两段。 */
+/* 监控统一使用不限量三 lane，会话数同步到代理池配置。 */
 const sessionModel = computed({
   get: function () { return mSess.value },
   set: function (v) {
     const n = Number(v)
     if (!Number.isFinite(n) || n < 1) return
-    const p = store.config.poll
-    ensureModeBlock(mk.value).sessions = n
-    if (mk.value !== 'unlimited') {
-      ensureModeBlock('browser').sessions = n
-      ensureModeBlock('interleave').sessions = n
-    }
+    ensureModeBlock('unlimited').sessions = n
     ensureProxyPool().sessions = n
   }
 })
 
-/* IP 有效期：所有模式共用同一个值，0 表示自动解析。 */
+/* IP 有效期：不限量模式 + 代理池共用，0 表示自动解析。 */
 const ttlModel = computed({
   get: function () { return mTtl.value },
   set: function (v) {
     const n = Number(v)
     if (!Number.isFinite(n) || n < 0) return
-    ;['browser', 'interleave', 'unlimited'].forEach(function (k) {
-      ensureModeBlock(k).ttl_sec = n
-    })
+    ensureModeBlock('unlimited').ttl_sec = n
     ensureProxyPool().ttl_sec = n
   }
 })
 
-/* 轮询间隔：读取当前模式的实际值，写入当前模式 + 顶层兜底。 */
+/* 轮询间隔：读取不限量段的实际值，写入不限量段 + 顶层兜底。 */
 const intervalModel = computed({
   get: function () { return mInterval.value },
   set: function (v) {
     const n = Number(v)
     if (!Number.isFinite(n) || n < 1) return
     const p = store.config.poll
-    ensureModeBlock(mk.value).interval_ms = n
+    ensureModeBlock('unlimited').interval_ms = n
     p.interval_ms = n
-    if (mk.value !== 'unlimited') {
-      ensureModeBlock('browser').interval_ms = n
-      ensureModeBlock('interleave').interval_ms = n
-    }
   }
 })
 
-/* 每页条数：读取当前模式的实际值，写入当前模式 + 顶层兜底。 */
+/* 每页条数：读取不限量段的实际值，写入不限量段 + 顶层兜底。 */
 const pageSizeModel = computed({
   get: function () { return mPageSize.value },
   set: function (v) {
     const n = Number(v)
     if (!Number.isFinite(n) || n < 1) return
     const p = store.config.poll
-    ensureModeBlock(mk.value).page_size = n
+    ensureModeBlock('unlimited').page_size = n
     p.page_size = n
-    if (mk.value !== 'unlimited') {
-      ensureModeBlock('browser').page_size = n
-      ensureModeBlock('interleave').page_size = n
-    }
   }
 })
 const apiText = computed(function () {
@@ -236,6 +218,7 @@ async function saveMonitorConfig() {
   if (invalidPrices.value || saving.value) return
   saving.value = true
   try {
+    store.config.poll.fetch_mode = 'unlimited'
     await store.saveConfig()
   } finally {
     saving.value = false
@@ -277,11 +260,6 @@ async function saveMonitorConfig() {
           <label for="page-size">每页条数</label>
           <input id="page-size" class="input mono" type="number" required min="1" max="30" v-model.number="pageSizeModel" />
 
-          <label for="l3-rounds">L3 每几轮翻一次<span>（不限量模式）</span></label>
-          <div class="input with-unit">
-            <input id="l3-rounds" class="mono" type="number" required min="1" max="100" v-model.number="store.config.poll.unlimited.l3_every_n_rounds" />
-            <span>轮</span>
-          </div>
           <label for="list-window">只显示上架</label>
           <div class="input with-unit" title="只显示最近 N 分钟内的上架记录，0 为不限">
             <input id="list-window" class="mono" type="number" required min="0" max="240" v-model.number="store.config.poll.list_window_minutes" />
@@ -336,12 +314,11 @@ async function saveMonitorConfig() {
             <FormField label="IP 有效期" :hint="'0 = 自动解析 · ' + ttlHint">
               <input class="input mono" type="number" min="0" max="7200" step="60" v-model.number="ttlModel" />
             </FormField>
-            <FormField label="抓取方式">
-              <select class="select" v-model="store.config.poll.fetch_mode">
-                <option value="browser">按量计算模式（浏览器）</option>
-                <option value="http">多线程交错模式（3 会话轮转）</option>
-                <option value="unlimited">不限量套餐（3 层 + 每 IP 24 次换）</option>
-              </select>
+            <FormField label="L3深翻页频率" hint="每 N 轮翻一次 L3 深页">
+              <div class="input with-unit">
+                <input id="l3-rounds" class="mono" type="number" required min="1" max="100" v-model.number="store.config.poll.unlimited.l3_every_n_rounds" />
+                <span>轮/次</span>
+              </div>
             </FormField>
           </div>
           <SwitchRow

@@ -22,9 +22,7 @@ export function defaultConfig() {
     poll: {
       timeout_ms: 6000, interval_ms: 1400, jitter_ms: 600, tabs: 2, page_size: 16,
       warm_pages: 1, cooldown_on_block_sec: 90, list_window_minutes: 5,
-      use_proxy: true, fetch_mode: 'browser',
-      browser: { interval_ms: 1400, sessions: 2, page_size: 16, build_timeout_sec: 50, ttl_sec: 60 },
-      interleave: { interval_ms: 1400, sessions: 1, page_size: 16, build_timeout_sec: 25, ttl_sec: 60 },
+      use_proxy: true, fetch_mode: 'unlimited',
       unlimited: { l3_every_n_rounds: 30 }
     },
     order: {
@@ -311,31 +309,21 @@ export function hydrate() {
     }
   }
 
-  // 兼容旧值：抓取方式只认 browser / http / unlimited（与原程序 GUI 一致）
+  // 监控统一使用不限量三 lane，旧存档里的抓取方式直接归一为 unlimited
   try {
-    const fm = base.config.poll.fetch_mode
-    if (fm === 'interleave') base.config.poll.fetch_mode = 'http'
-    if (['browser', 'http', 'unlimited'].indexOf(base.config.poll.fetch_mode) < 0) {
-      base.config.poll.fetch_mode = 'browser'
-    }
-    // 对齐桌面端 GUI 的读取优先级：poll[模式].sessions / ttl_sec → proxy.pool.* → 默认值
     const pc = base.config.poll
+    pc.fetch_mode = 'unlimited'
+    if (!pc.unlimited) pc.unlimited = { l3_every_n_rounds: 30 }
     let pp = base.config.proxy && base.config.proxy.pool
     if (!pp) {
       pp = base.config.proxy.pool = {}
     }
-    const mk = pc.fetch_mode === 'http' || pc.fetch_mode === 'interleave' ? 'interleave' : 'browser'
-    if (!pc.browser) pc.browser = {}
-    if (!pc.interleave) pc.interleave = {}
-    if (!pc.unlimited) pc.unlimited = { l3_every_n_rounds: 30 }
-    const ss = (pc[mk] && pc[mk].sessions) || pp.sessions || 3
-    const tt = (pc[mk] && pc[mk].ttl_sec) || pp.ttl_sec || 0
+    const ss = (pc.unlimited && pc.unlimited.sessions) || pp.sessions || 3
+    const tt = (pc.unlimited && pc.unlimited.ttl_sec) || pp.ttl_sec || 0
     pp.sessions = ss
-    pc.browser.sessions = ss
-    pc.interleave.sessions = ss
     pp.ttl_sec = tt
-    pc.browser.ttl_sec = tt
-    pc.interleave.ttl_sec = tt
+    pc.unlimited.sessions = ss
+    pc.unlimited.ttl_sec = tt
   } catch (e) {
     /* ignore */
   }

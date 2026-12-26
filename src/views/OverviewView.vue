@@ -229,7 +229,7 @@ const health = computed(function () {
                 <tr>
                   <td>轮询</td>
                   <td>{{ store.config.poll.interval_ms }} ms / 并发 {{ store.config.poll.tabs }}</td>
-                  <td class="dim">{{ store.config.poll.fetch_mode }}</td>
+                  <td class="dim">L3 深翻页 {{ (store.config.poll.unlimited && store.config.poll.unlimited.l3_every_n_rounds) || 10 }} 轮/次</td>
                 </tr>
                 <tr>
                   <td>下单通道</td>
