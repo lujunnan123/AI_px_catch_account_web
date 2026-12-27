@@ -36,6 +36,7 @@ export const useAppStore = defineStore('app', {
     const s = hydrate()
     // 服务器日志只保存在内存里，避免把整份运行日志写入 localStorage。
     s.serverLogs = []
+    s.hitRecords = []
     s.logSync = { syncedAt: 0, count: 0, error: '', sig: '' }
     s.loginStatus = {
       running: false, mode: '', total: 0, done: 0, success: 0, failed: 0,
@@ -688,6 +689,45 @@ export const useAppStore = defineStore('app', {
         if (typeof al.ck_age_min === 'number') this.alipay.ckAgeMin = Math.round(al.ck_age_min)
         if (typeof al.env_bytes === 'number') this.alipay.envBytes = al.env_bytes
         if (typeof al.env_age_min === 'number') this.alipay.envAgeMin = Math.round(al.env_age_min)
+      }
+      if (Array.isArray(j.hit_records)) {
+        this.hitRecords = j.hit_records.map(function (r) {
+          const rawTs = Number(r && r.hit_at)
+          const rawPaid = Number(r && r.paid_at)
+          const rawUpdate = Number(r && r.update_at)
+          const est = Number(r && r.estimate)
+          const prof = Number(r && r.profit)
+          const paidAmt = Number(r && r.paid_amount)
+          function ms(value) {
+            return Number.isFinite(value) && value > 0 ? (value > 1e12 ? value : value * 1000) : null
+          }
+          return {
+            key: String((r && r.product_id) || ''),
+            productId: String((r && r.product_id) || ''),
+            uniqueNo: String((r && r.unique_no) || ''),
+            title: String((r && r.title) || ''),
+            price: Number(r && r.price) || 0,
+            estimate: (r && r.estimate !== null && r.estimate !== undefined && Number.isFinite(est)) ? est : null,
+            profit: (r && r.profit !== null && r.profit !== undefined && Number.isFinite(prof)) ? prof : null,
+            hitAt: ms(rawTs),
+            updateAt: ms(rawUpdate),
+            paidAt: ms(rawPaid),
+            status: String((r && r.status) || 'processing'),
+            result: String((r && r.result) || ''),
+            orderId: String((r && r.order_id) || ''),
+            payUrl: String((r && r.pay_url) || ''),
+            errCode: String((r && r.err_code) || ''),
+            message: String((r && r.message) || ''),
+            failureReason: String((r && r.failure_reason) || ''),
+            tradeStatus: String((r && r.trade_status) || ''),
+            paidAmount: (r && r.paid_amount !== null && r.paid_amount !== undefined && Number.isFinite(paidAmt)) ? paidAmt : -1,
+            account: String((r && r.account) || ''),
+            attempts: Number(r && r.attempts) || 0,
+            seats: Number(r && r.seats) || 0,
+            pay: (r && r.pay && typeof r.pay === 'object') ? r.pay : {},
+            verify: (r && r.verify && typeof r.verify === 'object') ? r.verify : {}
+          }
+        }).sort(function (a, b) { return (b.hitAt || 0) - (a.hitAt || 0) })
       }
       if (Array.isArray(j.orders)) {
         this.orders = j.orders.map(function (o) {

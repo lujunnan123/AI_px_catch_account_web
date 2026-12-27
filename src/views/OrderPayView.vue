@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useAppStore } from '../stores/app.js'
 import { api, fmtMoney, fmtTime, copyText, toast, confirmDialog, download } from '../lib/core.js'
 import { classifyEvent } from '../lib/eventClass.js'
@@ -208,8 +208,46 @@ async function payOrder(o) {
   store.afterAction(r || { ok: false, msg: '支付失败：后端未响应' })
   if (r && r.ok) await store.tick()
 }
+const HIT_STATUS = {
+  paid: ['支付成功', 'ok'],
+  pending: ['待支付', 'warn'],
+  processing: ['处理中', 'warn'],
+  failed: ['支付失败', 'bad'],
+  no_order: ['未出单', 'bad'],
+  cancelled: ['已取消', 'dim']
+}
+function hitBadge(s) {
+  return HIT_STATUS[s] || [s || '处理中', 'dim']
+}
+function fmtSigned(v) {
+  if (v === null || v === undefined || v === '') return '—'
+  const n = Number(v)
+  if (!Number.isFinite(n)) return '—'
+  return (n >= 0 ? '+' : '') + fmtMoney(n)
+}
+const hitDetail = ref(null)
+function openHitDetail(r) {
+  hitDetail.value = r || null
+}
+function closeHitDetail() {
+  hitDetail.value = null
+}
+function copyHitUrl() {
+  const url = hitDetail.value && hitDetail.value.payUrl
+  if (!url) return
+  copyText(url).then(function (ok) {
+    toast(ok ? '链接已复制' : '复制失败，请手动选择', ok ? 'ok' : 'warn')
+  })
+}
+function onHitKeydown(e) {
+  if (e.key === 'Escape' && hitDetail.value) closeHitDetail()
+}
 onMounted(async function () {
+  window.addEventListener('keydown', onHitKeydown)
   if (api.online) await store.loadConfig()
+})
+onBeforeUnmount(function () {
+  window.removeEventListener('keydown', onHitKeydown)
 })
 function exportOrders() {
   download('orders_' + Date.now() + '.json', JSON.stringify(store.orders, null, 2), 'application/json')
@@ -219,7 +257,7 @@ function exportOrders() {
 
 <template>
   <div>
-    <PageHead title="下单支付" desc="赛马会话池 → 收银台与账号 → 事件流 → 订单流水">
+    <PageHead title="下单支付" desc="赛马会话池 → 收银台与账号 → 命中记录 → 事件流 → 订单流水">
       <button class="btn ghost" :disabled="saving" @click="saveOrderConfig">{{ saving ? '保存中…' : '💾 保存配置' }}</button>
     </PageHead>
 
@@ -323,36 +361,69 @@ function exportOrders() {
       </div>
       </div>
 
-      <div class="card cashier-card">
-        <div class="card-head">
-          <h3>收银台与账号</h3>
-          <span class="sub">链接约 10 分钟有效</span>
-          <div class="spacer"></div>
-          <button class="btn ghost sm" :disabled="saving" @click="saveOrderConfig">{{ saving ? '保存中…' : '💾 保存' }}</button>
-        </div>
-        <div class="card-body">
-          <div class="form-grid">
-            <FormField label="支付宝账号">
-              <input class="input mono" v-model="cfg.alipay.account" placeholder="支付宝账号" />
-            </FormField>
-            <FormField label="支付密码">
-              <input class="input" type="password" v-model="cfg.alipay.pin" placeholder="留空则用 ALIPAY_PIN 环境变量" />
-            </FormField>
+      <div class="side-stack">
+          <div class="card cashier-card">
+            <div class="card-head">
+              <h3>收银台与账号</h3>
+              <span class="sub">链接约 10 分钟有效</span>
+              <div class="spacer"></div>
+              <button class="btn ghost sm" :disabled="saving" @click="saveOrderConfig">{{ saving ? '保存中…' : '💾 保存' }}</button>
+            </div>
+            <div class="card-body">
+              <div class="form-grid">
+                <FormField label="支付宝账号">
+                  <input class="input mono" v-model="cfg.alipay.account" placeholder="支付宝账号" />
+                </FormField>
+                <FormField label="支付密码">
+                  <input class="input" type="password" v-model="cfg.alipay.pin" placeholder="留空则用 ALIPAY_PIN 环境变量" />
+                </FormField>
+              </div>
+              <div class="field mt-2">
+                <label>收银台链接（点「模拟下单取链接」会自动回填）</label>
+                <textarea class="textarea" id="cashierUrl" rows="3" v-model="cashierUrl" placeholder="把一笔待付款的支付宝收银台链接粘这里"></textarea>
+              </div>
+              <div class="row mt-2">
+                <button class="btn sm" @click="copyCashier">复制链接</button>
+                <button class="btn sm" @click="saveCashier">保存链接</button>
+                <button
+                  class="btn primary sm"
+                  title="从号池挑一个可用号真实下一单（不付款），拿到收银台后回填链接"
+                  @click="simOrder"
+                >
+                  🎲 模拟下单取链接（号池选号 · 不付款）
+                </button>
+              </div>
+            </div>
           </div>
-          <div class="field mt-2">
-            <label>收银台链接（点「模拟下单取链接」会自动回填）</label>
-            <textarea class="textarea" id="cashierUrl" rows="4" v-model="cashierUrl" placeholder="把一笔待付款的支付宝收银台链接粘这里"></textarea>
+        <div class="card hit-card">
+          <div class="card-head">
+            <h3>命中记录</h3>
+            <span class="sub">每次命中与支付结果</span>
+            <div class="spacer"></div>
+            <span class="sub">{{ store.hitRecords.length }} 条</span>
           </div>
-          <div class="row mt-2">
-            <button class="btn sm" @click="copyCashier">复制链接</button>
-            <button class="btn sm" @click="saveCashier">保存链接</button>
-            <button
-              class="btn primary sm"
-              title="从号池挑一个可用号真实下一单（不付款），拿到收银台后回填链接"
-              @click="simOrder"
-            >
-              🎲 模拟下单取链接（号池选号 · 不付款）
-            </button>
+          <div class="table-wrap hit-table-wrap">
+            <table class="tbl hit-tbl">
+              <thead>
+                <tr><th>订单号</th><th>商品</th><th class="num">金额</th><th>账号</th><th>支付结果</th><th>时间</th></tr>
+              </thead>
+              <tbody>
+                <template v-if="store.hitRecords.length">
+                  <tr v-for="r in store.hitRecords" :key="r.key || (r.productId + '-' + r.hitAt)" class="hit-row" @click="openHitDetail(r)">
+                    <td class="mono">{{ r.orderId || '—' }}</td>
+                    <td class="hit-product" :title="r.title">
+                      <span class="mono hit-no">{{ r.uniqueNo || r.productId }}</span>
+                      <span class="hit-title">{{ r.title || '—' }}</span>
+                    </td>
+                    <td class="num">{{ fmtMoney(r.price) }}</td>
+                    <td class="mono">{{ r.account || '—' }}</td>
+                    <td><span class="badge" :class="hitBadge(r.status)[1]">{{ r.result || hitBadge(r.status)[0] }}</span></td>
+                    <td class="mono dim">{{ fmtTime(r.hitAt) }}</td>
+                  </tr>
+                </template>
+                <tr v-else><td colspan="6"><div class="empty"><span class="big">◌</span>还没有命中记录</div></td></tr>
+              </tbody>
+            </table>
           </div>
         </div>
       </div>
@@ -400,37 +471,151 @@ function exportOrders() {
         <LogLines :rows="orderRows" />
       </div>
     </div>
+
+    <div v-if="hitDetail" class="modal-mask" @click.self="closeHitDetail">
+      <div class="modal hit-detail-modal" role="dialog" aria-modal="true">
+        <div class="modal-head">
+          <h3>命中详情 · {{ hitDetail.uniqueNo || hitDetail.productId }}</h3>
+          <button class="btn ghost sm icon-btn" @click="closeHitDetail">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="hit-detail-grid">
+            <div class="hit-kv"><span>支付结果</span><b><span class="badge" :class="hitBadge(hitDetail.status)[1]">{{ hitDetail.result || hitBadge(hitDetail.status)[0] }}</span></b></div>
+            <div class="hit-kv"><span>命中时间</span><b class="mono">{{ fmtTime(hitDetail.hitAt) }}</b></div>
+            <div class="hit-kv"><span>螃蟹编号</span><b class="mono">{{ hitDetail.uniqueNo || '—' }}</b></div>
+            <div class="hit-kv"><span>商品ID</span><b class="mono">{{ hitDetail.productId || '—' }}</b></div>
+            <div class="hit-kv"><span>挂售价</span><b>{{ fmtMoney(hitDetail.price) }}</b></div>
+            <div class="hit-kv"><span>估价</span><b>{{ hitDetail.estimate !== null ? fmtMoney(hitDetail.estimate) : '—' }}</b></div>
+            <div class="hit-kv"><span>预估利润</span><b>{{ fmtSigned(hitDetail.profit) }}</b></div>
+            <div class="hit-kv"><span>账号</span><b class="mono">{{ hitDetail.account || '—' }}</b></div>
+            <div class="hit-kv"><span>订单号</span><b class="mono">{{ hitDetail.orderId || '—' }}</b></div>
+            <div class="hit-kv"><span>平台状态</span><b>{{ hitDetail.tradeStatus || (hitDetail.verify && hitDetail.verify.status) || '—' }}</b></div>
+            <div class="hit-kv"><span>实付金额</span><b>{{ hitDetail.paidAmount >= 0 ? fmtMoney(hitDetail.paidAmount) : '读不到' }}</b></div>
+            <div class="hit-kv"><span>提交 / 席位</span><b>{{ hitDetail.attempts || 0 }} 次 / {{ hitDetail.seats || 0 }} 席</b></div>
+          </div>
+          <div class="hit-detail-block">
+            <span>商品信息</span>
+            <p class="hit-detail-text">{{ hitDetail.title || '—' }}</p>
+          </div>
+          <div v-if="hitDetail.failureReason" class="hit-detail-block">
+            <span>失败原因</span>
+            <p class="hit-detail-text hit-fail-text">{{ hitDetail.failureReason }}</p>
+          </div>
+          <div v-if="hitDetail.errCode || hitDetail.message" class="hit-detail-block">
+            <span>错误码 / 说明</span>
+            <p class="hit-detail-text"><span class="mono">{{ hitDetail.errCode || '—' }}</span> · {{ hitDetail.message || '—' }}</p>
+          </div>
+          <div v-if="hitDetail.pay && (hitDetail.pay.code !== undefined || hitDetail.pay.msg)" class="hit-detail-block">
+            <span>支付返回</span>
+            <p class="hit-detail-text">
+              <span class="mono">code={{ hitDetail.pay.code !== undefined ? hitDetail.pay.code : '—' }} · {{ hitDetail.pay.state || '—' }}</span>
+              <br>{{ hitDetail.pay.msg || '—' }}
+            </p>
+          </div>
+          <div v-if="hitDetail.verify && (hitDetail.verify.reason || hitDetail.verify.status)" class="hit-detail-block">
+            <span>平台核验</span>
+            <p class="hit-detail-text">
+              {{ hitDetail.verify.ok ? '通过' : '未通过' }} · 状态 {{ hitDetail.verify.status || '未知' }}
+              · 实付 {{ Number(hitDetail.verify.paid_amount) >= 0 ? fmtMoney(hitDetail.verify.paid_amount) : '读不到' }}
+              <span v-if="hitDetail.verify.reason"> · {{ hitDetail.verify.reason }}</span>
+            </p>
+          </div>
+          <div v-if="hitDetail.payUrl" class="hit-detail-block">
+            <span>收银台链接</span>
+            <div class="hit-url-row">
+              <input class="input mono" readonly :value="hitDetail.payUrl" />
+              <button class="btn sm" @click="copyHitUrl">复制</button>
+            </div>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" @click="closeHitDetail">关闭</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
 <style scoped>
+.order-main-grid > .card,
+.order-main-grid > .side-stack {
+  min-width: 0;
+  min-height: 0;
+}
 .order-main-grid > .card {
   height: 100%;
   display: flex;
   flex-direction: column;
-  min-width: 0;
 }
-.order-main-grid > .card > .card-body {
+.race-card .card-body {
   flex: 1;
+  display: flex;
+  flex-direction: column;
 }
-.race-card .card-body,
+.side-stack {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+}
+.side-stack > .card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.cashier-card {
+  flex: 0 0 auto;
+}
 .cashier-card .card-body {
   display: flex;
   flex-direction: column;
+  flex: 0 0 auto;
 }
 .cashier-card .field.mt-2 {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
+  flex: 0 0 auto;
 }
 .cashier-card .field.mt-2 label {
   flex: 0 0 auto;
 }
 .cashier-card .field.mt-2 textarea {
-  flex: 1 1 auto;
-  min-height: 96px;
+  min-height: 72px;
   resize: vertical;
+}
+.hit-card {
+  flex: 1 1 0;
+  overflow: hidden;
+}
+.hit-card .table-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow: auto;
+}
+.hit-tbl {
+  width: 100%;
+  min-width: 520px;
+}
+.hit-row {
+  cursor: pointer;
+}
+.hit-row:hover td {
+  background: var(--panel-3);
+}
+.hit-product {
+  max-width: 220px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hit-no {
+  font-size: 11px;
+}
+.hit-title {
+  margin-left: 6px;
+  color: var(--dim);
+  font-size: 11px;
 }
 .risk-retry-block {
   margin-top: 6px;
@@ -446,5 +631,66 @@ function exportOrders() {
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-gutter: stable;
+}
+
+.hit-detail-modal {
+  width: min(720px, 100%);
+}
+.hit-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+.hit-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.hit-kv > span,
+.hit-detail-block > span {
+  font-size: 11px;
+  color: var(--dim-2);
+}
+.hit-detail-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.hit-detail-text {
+  margin: 0;
+  padding: 9px 10px;
+  background: var(--panel-3);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  line-height: 1.55;
+  word-break: break-word;
+}
+.hit-fail-text {
+  color: #d9534f;
+}
+.hit-url-row {
+  display: flex;
+  gap: 8px;
+}
+.hit-url-row .input {
+  flex: 1;
+  min-width: 0;
+}
+@media (max-width: 1100px) {
+  .side-stack {
+    height: auto;
+  }
+  .hit-card {
+    flex: 0 0 auto;
+    max-height: 320px;
+  }
+}
+@media (max-width: 760px) {
+  .hit-detail-grid {
+    grid-template-columns: 1fr;
+  }
 }
 </style>
