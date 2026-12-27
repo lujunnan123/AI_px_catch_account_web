@@ -1,3 +1,4 @@
+import { currentUser, isAdmin } from '../lib/auth.js'
 import { createRouter, createWebHashHistory } from 'vue-router'
 
 /* 导航表（顺序即侧边栏顺序；也用于顶栏面包屑与描述） */
@@ -10,18 +11,26 @@ export const NAV = [
   { path: '/dingtalk', name: 'dingtalk', component: () => import('../views/DingtalkView.vue'), meta: { label: '钉钉', icon: '✉', desc: '通知机器人' } },
   { path: '/logs', name: 'logs', component: () => import('../views/LogsView.vue'), meta: { label: '日志', icon: '≡', desc: '实时输出' } },
   { path: '/settings', name: 'settings', component: () => import('../views/SettingsView.vue'), meta: { label: '设置', icon: '⚙', desc: '服务与数据' } },
+  { path: '/users', name: 'users', component: () => import('../views/UsersView.vue'), meta: { label: '用户管理', icon: '♙', desc: '管理登录账号与访问权限' } },
   { path: '/review', name: 'review', component: () => import('../views/ReviewView.vue'), meta: { label: '抢号核单', icon: '☑', desc: '交易跟进与统计分析', bottom: true } }
 ]
 
 const router = createRouter({
   history: createWebHashHistory(),
   routes: [
+    { path: '/login', name: 'login', component: () => import('../views/LoginView.vue') },
     ...NAV,
     // 旧版「支付宝」页已合并进「下单支付」
     { path: '/alipay', redirect: '/order' },
     { path: '/', redirect: '/overview' },
     { path: '/:pathMatch(.*)*', redirect: '/overview' }
   ]
+})
+
+router.beforeEach(to => {
+  if (!currentUser) return to.name === 'login' || { name: 'login', replace: true }
+  if (!isAdmin && to.name !== 'review') return { name: 'review', replace: true }
+  if (to.name === 'login') return { name: 'overview', replace: true }
 })
 
 export default router

@@ -3,12 +3,16 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { NAV } from './router/index.js'
 import { useAppStore } from './stores/app.js'
-import { api, apiBaseGet, theme, toggleTheme, fmtTime, fmtNum, toast, VERSION } from './lib/core.js'
+import { api, theme, toggleTheme, fmtTime, fmtNum, toast, VERSION } from './lib/core.js'
 import ToastHost from './components/ToastHost.vue'
 import ModalHost from './components/ModalHost.vue'
+import { currentUser, isAdmin, logout } from './lib/auth.js'
 
 const route = useRoute()
-const store = useAppStore()
+const store = isAdmin ? useAppStore() : null
+async function signOut() {
+  try { await logout() } catch { toast('退出失败，请检查网络并重试', 'bad') }
+}
 
 const clock = ref(fmtTime())
 const isDark = computed(() => theme.value === 'dark')
@@ -87,7 +91,7 @@ async function exportRecords() {
   }
   exportingRecords.value = true
   try {
-    const r = await fetch(apiBaseGet() + '/api/records/export?days=1', { cache: 'no-store' })
+    const r = await fetch('/api/records/export?days=1', { cache: 'no-store' })
     if (!r.ok) {
       let msg = 'HTTP ' + r.status
       try {
@@ -122,6 +126,7 @@ async function exportRecords() {
 let tickTimer = null
 let clockTimer = null
 onMounted(function () {
+  if (!isAdmin) return
   tickTimer = setInterval(function () { store.tick() }, 2000)
   clockTimer = setInterval(function () { clock.value = fmtTime() }, 1000)
 })
@@ -142,8 +147,9 @@ watch(
 </script>
 
 <template>
-  <div class="app">
-    <aside class="sidebar">
+  <router-view v-if="!currentUser" />
+  <div v-else class="app" :class="{ reader: !isAdmin }">
+    <aside v-if="isAdmin" class="sidebar">
       <div class="brand">
         <div class="brand-logo">蟹</div>
         <div>
@@ -179,28 +185,31 @@ watch(
         <h1>{{ current?.meta.label }}</h1>
         <span class="crumb">{{ current?.meta.desc }}</span>
         <div class="spacer"></div>
-        <button
-          class="btn ghost sm"
-          :disabled="exportingRecords || !api.online"
-          title="导出命中记录与完整爬取表格（Excel）"
-          @click="exportRecords"
-        >{{ exportingRecords ? '导出中…' : '导出记录' }}</button>
-        <button
-          class="btn sm"
-          :class="running ? 'danger' : 'primary'"
-          :disabled="powerBusy"
-          title="启动：启动监控并按需预热赛马池；停止：停止监控并暂停赛马池续期"
-          @click="togglePower"
-        >{{ powerLabel }}</button>
-        <span class="pill" :class="runState === 'running' ? 'ok live' : runState === 'paused' ? 'warn' : 'bad'">
-          <span class="led"></span>{{ runState === 'running' ? '运行中' : runState === 'paused' ? '已暂停' : '已停止' }}
-        </span>
-        <span class="pill" :class="api.online ? 'acc' : ''">{{ api.online ? '后端已连接' : '离线演示' }}</span>
-        <span class="pill">管理员</span>
+        <template v-if="isAdmin">
+          <button
+            class="btn ghost sm"
+            :disabled="exportingRecords || !api.online"
+            title="导出命中记录与完整爬取表格（Excel）"
+            @click="exportRecords"
+          >{{ exportingRecords ? '导出中…' : '导出记录' }}</button>
+          <button
+            class="btn sm"
+            :class="running ? 'danger' : 'primary'"
+            :disabled="powerBusy"
+            title="启动：启动监控并按需预热赛马池；停止：停止监控并暂停赛马池续期"
+            @click="togglePower"
+          >{{ powerLabel }}</button>
+          <span class="pill" :class="runState === 'running' ? 'ok live' : runState === 'paused' ? 'warn' : 'bad'">
+            <span class="led"></span>{{ runState === 'running' ? '运行中' : runState === 'paused' ? '已暂停' : '已停止' }}
+          </span>
+          <span class="pill" :class="api.online ? 'acc' : ''">{{ api.online ? '后端已连接' : '离线演示' }}</span>
+        </template>
+        <span class="pill identity" :title="currentUser.username">{{ currentUser.username }} · {{ isAdmin ? '管理员' : '只读' }}</span>
         <button class="btn ghost sm" title="切换主题（浅色 / 深色）" @click="onToggleTheme">
           {{ isDark ? '☀️ 浅色' : '🌙 深色' }}
         </button>
-        <span class="pill"><b>{{ clock }}</b></span>
+        <span v-if="isAdmin" class="pill"><b>{{ clock }}</b></span>
+        <button class="btn ghost sm" @click="signOut">退出登录</button>
       </header>
 
       <div class="content">
@@ -216,3 +225,9 @@ watch(
   <ToastHost />
   <ModalHost />
 </template>
+
+<style scoped>
+.app.reader { grid-template-columns: minmax(0, 1fr); grid-template-rows: 1fr; }
+.topbar { height: auto; min-height: 54px; flex-wrap: wrap; padding-block: 8px; }
+.identity { max-width: 190px; overflow: hidden; }
+</style>

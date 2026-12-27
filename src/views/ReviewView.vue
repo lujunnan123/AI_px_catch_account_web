@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useReviewStore } from '../stores/review.js'
 import { download, fmtDateTime, fmtTime, toast } from '../lib/core.js'
 import { dateRange, dayKey, periods, reviewCsv, statuses, summarize } from '../lib/review.js'
+import { isAdmin } from '../lib/auth.js'
 import ReviewStats from '../components/ReviewStats.vue'
 
 const store = useReviewStore()
@@ -25,14 +26,10 @@ const actions = [
   { label: '交易中', status: '交易中', cls: '' },
   { label: '未成交', status: '未成交', cls: 'danger' }
 ]
-const operators = computed(function () {
-  if (store.backend && store.loaded) return (store.operators || []).slice()
-  const out = (store.operators || []).slice()
-  store.records.forEach(function (row) {
-    if (row.operator && out.indexOf(row.operator) < 0) out.push(row.operator)
-  })
-  return out
-})
+const operators = computed(() => store.operators)
+const filterOperators = computed(() => [...new Set([...operators.value, ...store.records.map(r => r.operator).filter(Boolean)])])
+const platforms = computed(() => [...new Set(['全部', '螃蟹', '盼之', ...store.records.map(r => r.platform)])])
+const types = computed(() => [...new Set(['全部类型', '个人号', '商家号', ...store.records.map(r => r.type)])])
 const games = computed(function () {
   const names = [...new Set(store.records.map(row => row.game).filter(Boolean))]
   return ['全部', ...(names.length ? names : ['三角洲行动'])]
@@ -41,8 +38,8 @@ const byGame = computed(() => store.records.filter(row => game.value === '全部
 const badRange = computed(() => start.value && end.value && start.value > end.value)
 
 let syncTimer = null
-onMounted(async function () {
-  await store.sync()
+onMounted(function () {
+  store.sync()
   syncTimer = setInterval(function () { store.sync() }, 3000)
 })
 onUnmounted(function () {
@@ -66,12 +63,23 @@ const matching = computed(() => {
     const day = dayKey(row.time)
     if ((start.value && day < start.value) || (end.value && day > end.value)) return false
     if (name && !row.operator.toLowerCase().includes(name)) return false
-    return !text || [row.account, row.product, row.qq, row.note, row.order_id].some(v => String(v || '').toLowerCase().includes(text))
+    return !text || [row.account, row.product, row.qq, row.note, row.order_id, row.title].some(v => String(v || '').toLowerCase().includes(text))
   })
 })
 const summary = computed(() => summarize(matching.value))
 const results = computed(() => status.value ? matching.value.filter(row => row.status === status.value) : matching.value)
 const visible = computed(() => results.value.slice(0, limit.value))
+
+function productInfo(row) {
+  const code = row.product.trim()
+  const title = row.title.trim()
+  if (!code) return title || '—'
+  const prefix = '【' + code + '】'
+  if (title.startsWith(prefix)) return title
+  if (title.startsWith('[' + code + ']')) return prefix + title.slice(code.length + 2).trimStart()
+  return prefix + title
+}
+
 watch([game, platform, type, status, search, operator, start, end], () => {
   limit.value = 100
   table.value.scrollTop = 0
@@ -85,18 +93,60 @@ function resetFilters() {
   setPeriod('全部')
 }
 
-async function edit(row, nextStatus) {
-  draft.value = { ...row, status: nextStatus }
+const saving = ref(false)
+const showPassword = ref(false)
+const error = ref('')
+const dates = { time: '抢号时间', paid_at: '支付时间', updated: '更新时间' }
+const fields = [
+  ['product', '商品编号', 128, true], ['order_id', '订单编号', 128],
+  ['platform', '平台', 32, true], ['game', '游戏', 64, true]
+]
+function localTime(ms) {
+  return ms ? fmtDateTime(ms).replace(' ', 'T') + '.' + String(ms % 1000).padStart(3, '0') : ''
+}
+async function edit(row, nextStatus = row.status) {
+  if (!isAdmin) return
+  error.value = ''
+  showPassword.value = false
+  const { account_password, demoPassword, ...record } = row
+  const password = account_password ?? demoPassword ?? ''
+  draft.value = {
+    ...record, source: store.source, status: nextStatus,
+    password, initial: { account: row.account, password }, passwordEdited: false
+  }
+  for (const key in dates) draft.value[key] = localTime(row[key])
   await nextTick()
   modal.value.showModal()
 }
 
+function onAccountInput(event) {
+  const form = draft.value
+  if (!form.passwordEdited) {
+    form.password = event.target.value.trim() === form.initial.account ? form.initial.password : ''
+  }
+}
+
 async function save() {
-  if (!draft.value.operator.trim()) return toast('请填写操作人', 'warn')
-  const r = await store.record(draft.value.id || draft.value.product, draft.value)
-  if (r && r.ok === false) return toast(r.msg || '核单更新失败', 'bad', 3200)
-  modal.value.close()
-  toast(draft.value.product + ' 已更新为「' + draft.value.status + '」', 'ok')
+  if (!isAdmin || saving.value) return
+  const { initial, password, passwordEdited, ...data } = draft.value
+  if (passwordEdited && (password !== initial.password || data.account.trim() !== initial.account)) {
+    data.account_password = password
+  }
+  for (const key in dates) data[key] = data[key] ? new Date(data[key]).getTime() : 0
+  if (data.status !== '待处理' && !data.operator.trim()) {
+    error.value = '请填写操作人'
+    return
+  }
+  saving.value = true
+  error.value = ''
+  const r = await store.write('update', data)
+  saving.value = false
+  if (!r.ok) {
+    error.value = r.msg || '核单更新失败'
+    return
+  }
+  modal.value?.close()
+  toast(data.product + ' 已更新为「' + data.status + '」', 'ok')
 }
 
 async function addOperator(target) {
@@ -105,7 +155,10 @@ async function addOperator(target) {
   const name = raw.trim()
   if (!name) return toast('请输入操作人姓名', 'warn')
   const r = await store.addOperator(name)
-  if (r && r.ok === false) return toast(r.msg || '新增操作人失败', 'bad', 3000)
+  if (r && r.ok === false) {
+    if (target === 'draft') error.value = r.msg
+    return toast(r.msg || '新增操作人失败', 'bad', 3000)
+  }
   if (target === 'draft' && draft.value) draft.value.operator = name
   if (target === 'filter') operator.value = name
   toast((r && r.msg) || '已新增操作人', 'ok', 2500)
@@ -142,10 +195,10 @@ function exportCsv() {
           <div class="row gap-1 operator-box">
             <select v-model="operator" class="input operator" aria-label="筛选操作人">
               <option value="">全部操作人</option>
-              <option v-for="name in operators" :key="name" :value="name">{{ name }}</option>
+              <option v-for="name in filterOperators" :key="name" :value="name">{{ name }}</option>
             </select>
-            <button type="button" class="btn sm" title="新增操作人" @click="addOperator('filter')">＋</button>
-            <button type="button" class="btn sm" title="删除当前操作人" :disabled="!operator" @click="removeOperator(operator)">－</button>
+            <button v-if="isAdmin" type="button" class="btn sm" title="新增操作人" @click="addOperator('filter')">＋</button>
+            <button v-if="isAdmin" type="button" class="btn sm" title="删除当前操作人" :disabled="!operators.includes(operator)" @click="removeOperator(operator)">－</button>
           </div>
           <datalist id="review-operators"><option v-for="name in operators" :key="name" :value="name"></option></datalist>
           <div class="row gap-1 dates">
@@ -153,22 +206,23 @@ function exportCsv() {
             <span class="dim">至</span>
             <input v-model="end" class="input" type="date" :min="start" aria-label="结束日期" @input="period = ''" />
           </div>
-          <button class="btn" :disabled="!results.length" title="导出所有符合筛选条件的记录" @click="exportCsv">导出 CSV</button>
+          <button v-if="isAdmin" class="btn" :disabled="!results.length" title="导出所有符合筛选条件的记录" @click="exportCsv">导出 CSV</button>
         </div>
       </div>
       <div class="row gap-1 platforms" role="group" aria-label="交易平台">
-        <button v-for="p in ['全部', '螃蟹', '盼之']" :key="p" class="btn chip" :class="{ selected: platform === p }"
+        <button v-for="p in platforms" :key="p" class="btn chip" :class="{ selected: platform === p }"
           :aria-pressed="platform === p" @click="platform = p">
           {{ p }} <b>{{ p === '全部' ? byGame.length : byGame.filter(row => row.platform === p).length }}</b>
         </button>
         <div class="spacer"></div>
         <span v-if="badRange" class="error" role="alert">开始日期不能晚于结束日期</span>
-        <span class="dim small">{{ store.backend ? '后端同步' : '本地演示数据' }}</span>
+        <span v-if="store.error" class="error" role="alert">{{ store.error }}</span>
+        <span v-else class="dim small">{{ store.source === 'runner' ? '后端同步' : store.source ? '演示数据' : '读取中…' }}</span>
       </div>
     </section>
 
-    <div v-if="hint" class="row tip">
-      <span class="flex1">提示：点击行尾的「成交 / 交易中 / 未成交」，可选择操作人、填写 QQ 和备注。</span>
+    <div v-if="isAdmin && hint" class="row tip">
+      <span class="flex1">点击「编辑」可修正任意状态的核单记录。修改只影响核单，不改变原始支付流水。</span>
       <button class="btn ghost sm icon-btn" aria-label="关闭提示" @click="hint = false">✕</button>
     </div>
 
@@ -197,7 +251,7 @@ function exportCsv() {
               <button v-if="status" class="btn ghost sm" @click="status = ''">全部状态</button>
             </div>
             <div class="row gap-1 mt-1" role="group" aria-label="账号类型">
-              <button v-for="t in ['全部类型', '个人号', '商家号']" :key="t" class="btn chip"
+              <button v-for="t in types" :key="t" class="btn chip"
                 :class="{ selected: type === t }" :aria-pressed="type === t" @click="type = t">{{ t }}</button>
             </div>
           </div>
@@ -214,15 +268,18 @@ function exportCsv() {
             <thead><tr>
               <th>序号</th><th>游戏</th><th>账号</th><th class="type-col">类型</th><th class="product-col">商品编号</th><th>价格</th>
               <th>状态/结果</th><th>说明<span class="compact"> / QQ</span></th><th class="qq-col">QQ</th>
-              <th>操作</th><th>时间</th><th class="operator-col">操作人</th>
+              <th v-if="isAdmin">操作</th><th>时间</th><th class="operator-col">操作人</th>
             </tr></thead>
             <tbody>
               <tr v-for="(row, i) in visible" :key="row.id || row.product" :class="{ pending: row.status === '待处理' }">
                 <td class="dim">{{ i + 1 }}</td>
-                <td>{{ row.platform }}·{{ row.game }}<small>[{{ row.product }}]<span class="compact"> · {{ row.type }}</span></small></td>
-                <td class="account">
-                  <strong>{{ row.account }}</strong>
-                  <small>{{ row.demoPassword }}</small>
+                <td class="record-cell game">
+                  <strong>{{ row.platform }}·{{ row.game }}</strong>
+                  <small class="truncate" :title="productInfo(row)">{{ productInfo(row) }}</small>
+                </td>
+                <td class="record-cell account">
+                  <strong>{{ row.account || '—' }}</strong>
+                  <small>{{ isAdmin ? (row.account_password || row.demoPassword || '—') : '••••••' }}</small>
                 </td>
                 <td class="type-col"><span class="badge" :class="row.type === '个人号' ? 'acc' : 'vio'">{{ row.type }}</span></td>
                 <td class="mono product-col">{{ row.product }}</td>
@@ -234,9 +291,10 @@ function exportCsv() {
                 </td>
                 <td><div class="truncate note" :title="row.note">{{ row.note || '—' }}</div><small v-if="row.qq" class="compact">{{ row.qq }}</small></td>
                 <td class="qq-col">{{ row.qq || '—' }}</td>
-                <td>
-                  <div v-if="row.status === '待处理'" class="row nowrap gap-1">
-                    <button v-for="action in actions" :key="action.status" class="btn sm" :class="action.cls"
+                <td v-if="isAdmin">
+                  <div class="row nowrap gap-1">
+                    <button class="btn sm" :disabled="!!store.error" @click="edit(row)">编辑</button>
+                    <button v-for="action in row.status === '待处理' ? actions : []" :disabled="!!store.error" :key="action.status" class="btn sm" :class="action.cls"
                       @click="edit(row, action.status)">{{ action.label }}</button>
                   </div>
                 </td>
@@ -245,27 +303,33 @@ function exportCsv() {
               </tr>
             </tbody>
           </table>
-          <div v-if="!results.length" class="empty">没有匹配的核单记录，请调整筛选条件。</div>
+          <div v-if="store.source && !results.length" class="empty">没有匹配的核单记录，请调整筛选条件。</div>
         </div>
       </div>
       <ReviewStats :rows="matching" :summary="summary" :end="end || dayKey(Date.now())" />
     </div>
 
-    <dialog ref="modal" aria-labelledby="review-title" @click.self="modal.close()">
+    <dialog v-if="isAdmin" ref="modal" aria-labelledby="review-title" @click.self="!saving && modal.close()"
+      @cancel="saving && $event.preventDefault()" @close="draft = null">
       <form v-if="draft" class="modal" @submit.prevent="save">
         <div class="modal-head">
-          <h3 id="review-title">核单 · {{ draft.product }} · {{ draft.status }}</h3>
-          <button type="button" class="btn ghost sm icon-btn" aria-label="关闭" @click="modal.close()">✕</button>
+          <h3 id="review-title">编辑核单</h3>
+          <button type="button" class="btn ghost sm icon-btn" aria-label="关闭" :disabled="saving" @click="modal.close()">✕</button>
         </div>
         <div class="modal-body">
-          <div class="dim">{{ draft.platform }} · {{ draft.game }}　{{ draft.account }}　¥{{ draft.price }}</div>
           <div class="field">
-            <label for="review-operator">操作人（必填）</label>
+            <label for="review-status">状态 / 结果</label>
+            <select id="review-status" v-model="draft.status" class="input">
+              <option v-for="s in statuses" :key="s">{{ s }}</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="review-operator">操作人{{ draft.status === '待处理' ? '' : '（必填）' }}</label>
             <div class="row gap-1 operator-row">
               <input id="review-operator" v-model.trim="draft.operator" class="input" list="review-operators"
-                placeholder="选择或输入操作人" maxlength="20" required autofocus />
-              <button type="button" class="btn sm" title="新增操作人" @click="addOperator('draft')">＋</button>
-              <button type="button" class="btn sm" title="删除当前操作人" :disabled="!draft.operator"
+                placeholder="选择或输入操作人" maxlength="20" :required="draft.status !== '待处理'" />
+              <button v-if="isAdmin" type="button" class="btn sm" title="新增操作人" @click="addOperator('draft')">＋</button>
+              <button v-if="isAdmin" type="button" class="btn sm" title="删除当前操作人" :disabled="!draft.operator"
                 @click="removeOperator(draft.operator)">－</button>
             </div>
           </div>
@@ -275,13 +339,49 @@ function exportCsv() {
               placeholder="选填" maxlength="12" pattern="[0-9]{5,12}" title="请填写 5 至 12 位数字" />
           </div>
           <div class="field">
+            <label for="review-price">价格（元）</label>
+            <input id="review-price" v-model.number="draft.price" class="input" type="number" min="0" step="0.01" required />
+          </div>
+          <div v-for="[key, label, max, required] in fields" :key="key" class="field">
+            <label :for="'review-' + key">{{ label }}</label>
+            <input :id="'review-' + key" v-model="draft[key]" class="input" :maxlength="max" :required="required" />
+          </div>
+          <div class="field">
+            <label for="review-account">账号</label>
+            <input id="review-account" v-model="draft.account" class="input" maxlength="128" autocomplete="off"
+              @input="onAccountInput" />
+          </div>
+          <div class="field">
+            <label for="review-password">密码</label>
+            <div class="row gap-1 password-row">
+              <input id="review-password" v-model="draft.password" @input="draft.passwordEdited = true" class="input" maxlength="128"
+                :type="showPassword ? 'text' : 'password'" autocomplete="new-password" placeholder="仅修改核单记录" />
+              <button type="button" class="btn sm" aria-controls="review-password"
+                :aria-pressed="showPassword" @click="showPassword = !showPassword">{{ showPassword ? '隐藏' : '显示' }}</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="review-type">账号类型</label>
+            <input id="review-type" v-model="draft.type" class="input" maxlength="32" required />
+          </div>
+          <div class="field">
+            <label for="review-title-text">商品标题</label>
+            <input id="review-title-text" v-model="draft.title" class="input" maxlength="1024" />
+          </div>
+          <div v-for="(label, key) in dates" :key="key" class="field">
+            <label :for="'review-' + key">{{ label }}{{ key === 'updated' ? '（未修改则自动更新）' : '' }}</label>
+            <input :id="'review-' + key" v-model="draft[key]" class="input" type="datetime-local" step="0.001"
+              :required="key !== 'paid_at'" />
+          </div>
+          <div class="field wide">
             <label for="review-note">备注</label>
             <textarea id="review-note" v-model.trim="draft.note" class="textarea" placeholder="选填，最多 200 字" maxlength="200"></textarea>
           </div>
         </div>
         <div class="modal-foot">
-          <button type="button" class="btn" @click="modal.close()">取消</button>
-          <button class="btn primary">确认{{ draft.status === '已成交' ? '成交' : draft.status }}</button>
+          <span class="error flex1" role="alert">{{ error }}</span>
+          <button type="button" class="btn" :disabled="saving" @click="modal.close()">取消</button>
+          <button class="btn primary" :disabled="saving">{{ saving ? '保存中…' : '保存修改' }}</button>
         </div>
       </form>
     </dialog>
@@ -299,8 +399,8 @@ function exportCsv() {
 .tools .search { width: 218px; }
 .tools .operator { width: 108px; }
 .operator-box { flex-wrap: nowrap; }
-.operator-row { flex-wrap: nowrap; }
-.operator-row .input { flex: 1; min-width: 0; }
+.operator-row, .password-row { flex-wrap: nowrap; }
+.operator-row .input, .password-row .input { flex: 1; min-width: 0; }
 .dates .input { padding: 0 7px; }
 .platforms { padding: 8px 16px; }
 .chip { border-radius: 99px; height: 28px; }
@@ -324,8 +424,10 @@ function exportCsv() {
 .table-wrap { max-height: max(450px, 64vh); }
 .tbl :is(th, td) { text-align: center; padding: 9px 6px; }
 .tbl small { display: block; font: 10.5px/1.6 var(--sans); color: var(--dim); }
-.account strong { font-size: 13px; font-weight: 600; }
-.account small { margin-top: 2px; font: 11.5px/1.5 var(--mono); }
+.record-cell strong { display: block; font-size: 14px; line-height: 20px; font-weight: 500; }
+.tbl .record-cell small { margin: 2px auto 0; line-height: 16px; color: var(--dim); }
+.tbl .game small { max-width: 10em; font-size: 11px; }
+.tbl .account small { font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 14em; }
 .tbl .price { font-weight: 600; }
 .tbl .pending { background: color-mix(in srgb, var(--bad) 5%, var(--panel)); }
 .tbl .row { justify-content: center; }
@@ -340,9 +442,14 @@ function exportCsv() {
 .note, .name { margin: auto; width: 80px; }
 .name { width: 56px; }
 .tbl .compact { display: none; }
-dialog { background: transparent; padding: 0; border: 0; width: min(420px, 94vw); color: var(--txt); }
+dialog { background: transparent; padding: 0; border: 0; width: min(680px, 94vw); color: var(--txt); }
 dialog::backdrop { background: color-mix(in srgb, var(--txt) 22%, transparent); backdrop-filter: blur(3px); }
 .modal-head h3 { margin: 0; }
+.modal { width: 100%; }
+.modal-body { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
+.field { min-width: 0; }
+.wide { grid-column: 1 / -1; }
+.modal-foot { align-items: center; }
 @container (max-width: 1090px) {
   .tools .search { width: 178px; }
   .filters .card-head { gap: 7px; padding: 9px 12px; }
@@ -353,7 +460,7 @@ dialog::backdrop { background: color-mix(in srgb, var(--txt) 22%, transparent); 
   .tools .search { flex: 1; min-width: 175px; }
 }
 @container (max-width: 1030px) {
-  .tbl :is(.type-col, .qq-col, .operator-col) { display: none; }
+  .tbl :is(.qq-col, .operator-col) { display: none; }
   .tbl .compact { display: block; }
   .tbl :is(th, small) .compact { display: inline; }
   .tbl :is(th, td) { padding: 7px 4px; }

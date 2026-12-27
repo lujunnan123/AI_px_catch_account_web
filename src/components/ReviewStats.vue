@@ -1,12 +1,21 @@
 <script setup>
 import { computed } from 'vue'
 import { pad } from '../lib/core.js'
-import { dayKey, statuses } from '../lib/review.js'
+import { dayKey, statuses, summarize } from '../lib/review.js'
 
 const props = defineProps({
   rows: { type: Array, required: true },
   summary: { type: Object, required: true },
   end: { type: String, required: true }
+})
+
+const byGame = computed(() => {
+  const groups = new Map()
+  for (const row of props.rows) {
+    if (!groups.has(row.game)) groups.set(row.game, [])
+    groups.get(row.game).push(row)
+  }
+  return Array.from(groups, ([game, rows]) => ({ game, ...summarize(rows) }))
 })
 
 const charts = computed(() => {
@@ -46,10 +55,10 @@ const charts = computed(() => {
       </dl>
       <table aria-label="按游戏统计">
         <thead><tr><th>游戏</th><th>抢到</th><th>待</th><th>中</th><th>成交</th><th>未成</th><th>率</th></tr></thead>
-        <tbody><tr>
-          <td>三角洲行动</td><td>{{ summary.total }}</td>
-          <td v-for="s in statuses" :key="s">{{ summary.counts[s] }}</td>
-          <td>{{ summary.rate }}</td>
+        <tbody><tr v-for="group in byGame" :key="group.game">
+          <td>{{ group.game }}</td><td>{{ group.total }}</td>
+          <td v-for="s in statuses" :key="s">{{ group.counts[s] }}</td>
+          <td>{{ group.rate }}</td>
         </tr></tbody>
       </table>
       <div class="row between">

@@ -10,7 +10,7 @@
 > | `pxb7/runner.py`（runner） | 无界面主程序：监控 → 命中 → 下单 → 支付 → 钉钉；**内置 FastAPI 接口** | ✅ 上云 | 用 `--headless` 跑，它就是"后端服务" |
 > | Web 管理台（本仓库，`dist/`） | 浏览器打开的页面 | ✅ 上云（nginx 静态托管） | 通过 `/api/*` 跟 runner 对话 |
 
-最终结构（一台服务器上跑两样东西）：
+最终结构（nginx + 管理台登录服务 + runner）：
 
 ```
 你的浏览器 (手机/电脑)
@@ -19,7 +19,7 @@
 ┌─────────────────────── Linux 服务器 ───────────────────────┐
 │  nginx (:80/:443)                                          │
 │    ├─ /           → /var/www/pxb-web/   （Vue 前端静态文件）  │
-│    └─ /api/*      → http://127.0.0.1:8770（转发，同源，无 CORS）│
+│    └─ /api/*      → http://127.0.0.1:8780（登录服务 → runner）│
 │                                                            │
 │  systemd: pxb7-runner  →  python -m pxb7.runner --headless  │
 │       └─ FastAPI 127.0.0.1:8770  +  监控/抢单/支付主循环     │
@@ -34,7 +34,7 @@
 ## 0. 准备清单
 
 1. 一台 Linux 云服务器（Ubuntu 22.04 / 24.04 最省事；2 核 4 GB 起步，Playwright Chromium 比较吃内存，1 GB 内存建议先加 swap）。
-2. 安全组/防火墙放行 **80**（后面配 HTTPS 再放 443）；**不要放行 8770**（只让 nginx 内部访问）。
+2. 安全组/防火墙放行 **80**（后面配 HTTPS 再放 443）；**不要放行 8770 和 8780**（只让 nginx 内部访问）。
 3. 服务器能访问平台与支付宝的域名（先 `curl -I https://www.pxb7.com` 看通不通）。
 4. 本机要能 SSH 到服务器（下文用 `root@SERVER_IP`，非 root 请自行加 `sudo`、换目录属主）。
 
@@ -66,15 +66,16 @@ cd D:\Allprojects\AI_px_catch_account_web
 npm install
 npm run build
 tar -czf ..\pxb-web.tar.gz -C dist .
+tar -czf ..\pxb-login.tar.gz server deploy/pxb-login.service
 ```
 
-（服务器上不需要装 Node，`dist/` 是纯静态文件。）
+服务器需要 Node.js 24，登录服务不依赖第三方 npm 包。只上传 dist 无法登录。
 
 ### 1.3 上传
 
 ```powershell
 cd D:\Allprojects
-scp pxb7-backend.tar.gz pxb-web.tar.gz root@SERVER_IP:/tmp/
+scp pxb7-backend.tar.gz pxb-web.tar.gz pxb-login.tar.gz root@SERVER_IP:/tmp/
 ```
 
 ---
@@ -135,7 +136,7 @@ grep -n 'D:\\\|D:/' config.yaml || echo 'OK: no windows paths left'
 | 配置项 | 建议值 | 说明 |
 |---|---|---|
 | `server.host` | `127.0.0.1` | 只让本机 nginx 访问，不直接对公网 |
-| `server.port` | `8770` | 与 `deploy/nginx-pxb7.conf` 的 `proxy_pass` 保持一致 |
+| `server.port` | `8770` | 与登录服务的 `PXB_RUNNER_URL` 端口保持一致 |
 | `order.dry_run` | 首次 `true` | **先只监控不下单**；验证通过后再改 `false` |
 | `pay.headless` | `true` | 服务器无显示器 |
 | `alipay.pin_source` | `env:ALIPAY_PIN`（推荐） | 把密码放进环境变量，而不是写死在 yaml；见 systemd `EnvironmentFile` |
@@ -159,6 +160,21 @@ curl -s http://127.0.0.1:8770/api/status | head -c 300
 
 ---
 
+## 2.5 管理台登录服务
+
+先安装 Node.js 24，确认 `/usr/bin/node -v` 可用（安装路径不同时调整 service）。服务代码和数据库都要放在 nginx 静态目录之外：
+
+```bash
+mkdir -p /opt/pxb-login
+tar -xzf /tmp/pxb-login.tar.gz -C /opt/pxb-login
+cp /opt/pxb-login/deploy/pxb-login.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now pxb-login
+curl http://127.0.0.1:8780/api/auth/session
+```
+
+未登录应返回 `{"user":null}`。服务数据保存在 `/var/lib/pxb-login`，升级时请保留并备份。修改代码后执行 `systemctl restart pxb-login`。首次部署请先在内网更改两个默认密码，配置 HTTPS 后再对外开放。
+
 ## 3. nginx：托管前端 + 转发 /api
 
 ```bash
@@ -178,9 +194,10 @@ server {
     location / { try_files $uri $uri/ /index.html; }
 
     location /api/ {
-        proxy_pass http://127.0.0.1:8770;
+        proxy_pass http://127.0.0.1:8780;
         proxy_http_version 1.1;
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_read_timeout 180s;
@@ -196,10 +213,7 @@ rm -f /etc/nginx/sites-enabled/default
 nginx -t && systemctl reload nginx
 ```
 
-此时 `curl -s http://127.0.0.1/api/status`（经 nginx）应该也能拿到 runner 的 JSON。
-
-> 用 `http://服务器IP/` 打开页面后：**不要**在「设置 → 后端 API 基址」里填任何东西，留空即表示走同源 `/api`（nginx 已转发）。
-> 如果之前填过 `http://127.0.0.1:8770`，请清空后保存，否则浏览器会因跨域被拦、顶栏一直显示「离线演示」。
+未登录时经 nginx 访问 `/api/status` 应返回 401。页面登录后管理员可访问全部功能，普通用户只能查看核单。
 
 ---
 
@@ -228,7 +242,7 @@ journalctl -u pxb7-runner -f        # 看实时日志
 
 ## 5. 安全（上线前必做）
 
-1. **只暴露 80/443**：`ufw allow 80/tcp; ufw allow 443/tcp; ufw enable`；云安全组同理，别开 8770。
+1. **只暴露 80/443**：`ufw allow 80/tcp; ufw allow 443/tcp; ufw enable`；云安全组同理，别开 8770 和 8780。
 2. **给 Web 加 Basic Auth**（`/api/pay/{order_id}` 会真扣钱，`/api/order` 会真下单）：
    ```bash
    apt install -y apache2-utils
@@ -246,8 +260,8 @@ journalctl -u pxb7-runner -f        # 看实时日志
 浏览器访问 `http://服务器IP/`：
 
 1. 顶栏第二个胶囊应显示 **「后端已连接」**（不是「离线演示」）
-2. 工作台：轮询次数 / 命中 / 已支付 / 延迟 p50 每 2 秒刷新，数字应与 `curl http://服务器IP/api/status` 一致
-3. 点「暂停监控 / 恢复监控」，`curl -s http://服务器IP/api/status | grep paused` 应跟着变
+2. 工作台：轮询次数 / 命中 / 已支付 / 延迟 p50 每 2 秒刷新，数字应与 `curl http://127.0.0.1:8770/api/status` 一致
+3. 点「暂停监控 / 恢复监控」，`curl -s http://127.0.0.1:8770/api/status | grep paused` 应跟着变
 4. 订单流水里「待支付」订单的「支付」按钮会调 `POST /api/pay/{order_id}`（真实扣款）
 5. 桌面 GUI 该用的地方：本地继续用 `studio.py` 改配置、做初始化登录（见下节说明）
 
@@ -268,7 +282,7 @@ journalctl -u pxb7-runner -f        # 看实时日志
 | 估价页 / 价目表 / 账号页 / 钉钉页 / 钉钉测试 | ❌ 本地模拟 | 结果只存在浏览器里 |
 | 模拟下单取链接、一键完整链路、预热会话池、probe | ❌ 本地模拟 | |
 
-下一步（尚未做）：`/api/accounts/*`（导入/冻结/解冻/预登录/密码登录）、`GET/POST /api/pricebook`、`POST /api/dingtalk/test`、订单列表从服务器取、给 `/api/*` 加鉴权。
+下一步（尚未做）：`/api/accounts/*`（导入/冻结/解冻/预登录/密码登录）、`GET/POST /api/pricebook`、`POST /api/dingtalk/test`、订单列表从服务器取。
 
 ---
 
@@ -276,7 +290,7 @@ journalctl -u pxb7-runner -f        # 看实时日志
 
 | 现象 | 原因与处理 |
 |---|---|
-| 页面一直「离线演示」 | ① API 基址字段被填了旧地址 → 清空；② nginx 没转发 `/api` → `curl http://服务器IP/api/status` 应返回 JSON；③ runner 没起 → `systemctl status pxb7-runner` |
+| 页面一直「离线演示」 | ① 确认登录服务已启动；② 核对 PXB_RUNNER_URL；③ 检查 runner 是否运行 |
 | 打开页面 404 / 白屏 | `dist/` 没放到 `/var/www/pxb-web`，或 nginx root 写错；`ls /var/www/pxb-web/index.html` 应存在 |
 | `curl /api/status` 返回数据，但页面仍离线 | 浏览器缓存了旧的 JS；强刷（Ctrl+F5）或在 nginx 里关闭缓存 |
 | 启动报"没有可用的浏览器" | 没装 Playwright 浏览器：`.venv/bin/python -m playwright install --with-deps chromium` |

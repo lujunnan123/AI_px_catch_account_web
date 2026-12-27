@@ -1,13 +1,12 @@
 <script setup>
 import { ref } from 'vue'
 import { useAppStore } from '../stores/app.js'
-import { api, apiBaseGet, apiBaseSet, probe, resetStore, setTheme, getTheme, download, toast, confirmDialog } from '../lib/core.js'
+import { api, probe, resetStore, setTheme, getTheme, download, toast, confirmDialog } from '../lib/core.js'
 import { defaultConfig } from '../lib/mock.js'
 import PageHead from '../components/PageHead.vue'
 import FormField from '../components/FormField.vue'
 
 const store = useAppStore()
-const apibase = ref(apiBaseGet())
 const fileInput = ref(null)
 const curTheme = ref(getTheme())
 
@@ -15,18 +14,6 @@ async function probeApi() {
   const ok = await probe()
   if (ok) await store.loadConfig()
   toast(ok ? '已连接后端' : '未发现后端，继续离线演示', ok ? 'ok' : 'warn')
-}
-async function saveApiBase() {
-  const v = String(apibase.value || '').trim()
-  apiBaseSet(v)
-  try {
-    localStorage.setItem('pxb_api_base', v)
-  } catch (e) {
-    /* ignore */
-  }
-  const ok = await probe()
-  if (ok) await store.loadConfig()
-  toast('接口基址已保存', 'ok')
 }
 function exportConfig() {
   download('pxb_config_' + Date.now() + '.json', JSON.stringify(store.config, null, 2), 'application/json')
@@ -90,12 +77,8 @@ function setAppTheme(t) {
             <button class="btn ghost sm" @click="probeApi">重新探测</button>
           </div>
           <div class="field mt-2">
-            <label>后端 API 基址（留空 = 同源）</label>
-            <input class="input mono" id="apiBase" placeholder="例如 http://127.0.0.1:8770" v-model="apibase" />
-          </div>
-          <div class="row mt-2">
-            <button class="btn" @click="saveApiBase">保存</button>
-            <span class="dim2 small">后端 runner 内置了 /api/status、/api/pause、/api/resume、/api/order、/api/pay</span>
+            <label>后端 API</label>
+            <span class="dim small">通过当前站点的 /api 接口访问。修改服务地址请配置服务端 PXB_RUNNER_URL 并重启。</span>
           </div>
         </div>
       </div>

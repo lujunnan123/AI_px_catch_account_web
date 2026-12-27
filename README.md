@@ -1,7 +1,7 @@
 # px_catch_account 管理台 · Web 前端（Vue 3 + Vite）
 
-`D:\Allprojects\AI_px_catch_account`（Python 桌面端 `pxb7/gui/studio.py`）对应的纯前端管理台。
-本版由原来的「原生 JS 单页字符串模板」重构为 **Vite + Vue 3 + Vue Router + Pinia** 的组件化项目，界面与功能与旧版保持一致，离线可用（内置 Mock 数据，直接落 `localStorage`）。
+`D:\Allprojects\AI_px_catch_account`（Python 桌面端 `pxb7/gui/studio.py`）对应的Web 管理台。
+本版由原来的「原生 JS 单页字符串模板」重构为 **Vite + Vue 3 + Vue Router + Pinia** 的组件化项目，界面与功能与旧版保持一致，支持本机演示（登录服务仍需运行）。
 
 ## 技术栈
 
@@ -9,14 +9,14 @@
 |---|---|
 | 视图 | Vue 3.5（`<script setup>` 单文件组件） |
 | 构建 / 开发服务器 | Vite 5（`@vitejs/plugin-vue`） |
-| 路由 | Vue Router 4（hash 模式，8 个页面） |
+| 路由 | Vue Router 4（hash 模式，按角色控制路由） |
 | 状态 | Pinia 3（单一 `app` store，直接对接旧版存档结构） |
 | 样式 | 原生 CSS + CSS 变量（`index.html` 首屏内联脚本提前套用主题，无闪屏） |
 | 图表 | 原生 Canvas 2D（`SparkLine.vue`，跟随主题变量重绘） |
 
 ## 快速开始
 
-需要 Node.js ≥ 18（本机已验证 v24）。
+需要 Node.js 24（登录服务使用内置的 `node:sqlite`，无需安装额外依赖）。
 
 ```bash
 cd D:\Allprojects\AI_px_catch_account_web
@@ -28,7 +28,15 @@ npm run preview    # 预览构建产物  http://127.0.0.1:4173
 
 也可以直接双击 `start.bat`（首次会自动 `npm install`，随后启动 dev server 并打开浏览器）。
 
-> 重构后需要经由开发服务器或任意静态服务器访问（Vite 模块脚本不能用 `file://` 直接打开）。`dist/` 用相对路径（`base: './'`），可放到后端静态目录或任意子路径下托管。
+## 管理台登录
+
+- `npm run dev` 和 `npm run preview` 自动加载同源登录服务。初始账号是 `admin` 和 `user`，仅空库初始化。上线前请在「用户管理」修改两个初始密码。无自助注册。
+- 管理员可以访问全部页面。新用户默认为普通用户，只能查看、筛选核单；不能编辑、导出或调用管理接口。更改账号或密码会注销该账号全部会话。登录有效期 12 小时。
+- 账号、会话和核单修订保存在工作目录的 `.pxb-data/console.sqlite`，可通过 `PXB_DATA_DIR` 指定独立持久目录。请备份并限制目录访问。原有工作台仍使用浏览器本地缓存，共用电脑请使用独立浏览器配置文件。
+- 登录服务默认连接 `http://127.0.0.1:8770`，可设置 `PXB_RUNNER_URL` 后重启。首次处理写回 runner 的核单接口；后续状态和其他字段修订按原记录 ID 叠加，管理台共享，不修改订单和支付流水。记录随 runner 原记录显示。
+- 核单编辑中的密码只修改本条记录，不会修改网站登录密码或第三方账号。新填写的核单密码加密保存，仅管理员可见。请妥善备份数据目录内的 `review-password.key`，迁移时与数据库配套恢复。
+- 本地可设 `PXB_DEMO=1` 使用独立演示记录，不连接 runner。运行 `node --test server/gateway.test.mjs` 测试权限和核单。
+- **不能只部署 dist**。生产环境同时运行 `node server/start.mjs`（默认 127.0.0.1:8780），将同源 `/api/` 反代到该服务。详见 [部署指南](deploy/DEPLOY.md)。
 
 ## 目录结构
 
@@ -41,7 +49,7 @@ AI_px_catch_account_web/
 ├─ scripts/stub-api.py        连通性测试用假后端（形状同 pxb7/server/app.py，不碰平台）
 ├─ deploy/                    Linux 上线资料：DEPLOY.md（完整步骤）、nginx-pxb7.conf、pxb7-runner.service
 ├─ src/
-│  ├─ main.js                 createApp + Pinia + Router、启动前恢复 API 基址/主题、订阅状态持久化、探测后端
+│  ├─ main.js                 createApp + Pinia + Router、启动前恢复登录状态/主题、订阅状态持久化、探测后端
 │  ├─ App.vue                 布局壳：侧边栏导航 / 顶栏（状态胶囊、主题切换、时钟）/ 路由出口 / Toast + Modal 宿主；2s tick
 │  ├─ style.css               全部样式（浅色默认 + [data-theme="dark"] 深色）
 │  ├─ router/index.js         NAV 路由表（含 meta.label/icon/desc；/alipay → /order 重定向）
@@ -73,6 +81,9 @@ AI_px_catch_account_web/
 
 | 路由 | 页面 | 主要功能 |
 |---|---|---|
+| `#/login` | 登录 | 登录管理台，无注册 |
+| `#/users` | 用户管理 | 管理员新增普通用户，修改登录账号和密码 |
+| `#/review` | 抢号核单 | 查询与统计，管理员可反复编辑核单字段 |
 | `#/overview` | 工作台 | 运行概览（6 指标）、实时概况（6 指标）、轮询延迟趋势（canvas，最近 30 轮）、关键配置快照表、最近事件、系统状态开关快照、快捷操作（启动/暂停/恢复监控、模拟下单取链接、一键完整链路、probe 验证、预热会话池） |
 | `#/monitor` | 监控 | **监控参数**（游戏ID、登录区、价格上下限、轮询间隔、每页条数、L3 每几轮翻一次、只显示上架、下单利润金额 `order.min_profit`）；**代理池与统计**（就绪席位小卡 + 每个 lane 的代理 IP/延迟；提取接口、会话数、IP 有效期（0=自动解析，按 `time` 参数分钟/秒解析）、抓取方式、启用代理；标题栏右侧轮次/命中/错误/上次耗时/去重统计）；最新上架表；事件流。修改 会话数/IP 有效期/轮询间隔/每页条数 会同步写入 `poll.browser` 与 `poll.interleave` |
 | `#/estimate` | 估价 | **手动试算**（输入/填入示例/清空，左侧大字估价 + 右侧逐项明细、未命中提示）；**价目表**（分类：红皮/金皮/刀皮/砖皮/流动资产；列：分类/道具名/单价/组合价；不可二次折扣 ×0.30–1.00 立即生效并提示；导入 JSON / 导出 JSON；新增分类 + 添加道具 / 删除选中 / 筛选 / 保存价目表 / 恢复引擎默认）。数据结构与桌面端 `data/pricebook.json` 相同（`red/gold/knife/weaponSkins/liquid + discounts + liquidBase + brickPremium + combos`） |
@@ -80,7 +91,7 @@ AI_px_catch_account_web/
 | `#/accounts` | 账号与登录 | 4 张状态卡（总数/可用/冷却中/待登录冻结）；账号池 A~E 卡；**批量预登录 + 账号列表合并卡**：参数条（号池、超时 30–600 秒/账号、跳过已有登录态、启用养号期）+ 操作区「登录」行（⚡ 密码登录（批量·全自动） / ■ 停止 / 刷新状态）与「选中账号」行（－ 删除选中 / 解除冷却 / 🔒 冻结选中 / 🔓 解冻选中 / ♻ 复活重登（登录态过期））+ 账号表（表头全选 + 行勾选；列：池 / 手机号 / 状态 / 说明；状态文案：就绪(剩余 N 天) / 冷却中 / 未登录 / 已冻结；说明列含登录态文件路径与已用天数） |
 | `#/dingtalk` | 钉钉 | 成功推送 / 失败推送两张并列卡片，各含 Webhook、加签密钥（password 输入）、启用开关、发送测试按钮（`notify.dingtalk` / `notify.dingtalk_fail`） |
 | `#/logs` | 日志 | 级别分段（全部/INFO/WARN/ERROR/OK）、关键字搜索、条数计数、导出 / 复制 / 清空、新日志自动滚到底部 |
-| `#/settings` | 设置 | 核单台服务（监听 host / 端口、API 基址保存与探测）；数据与配置（数据目录、支付宝 profile 目录、导出/导入配置、保存、重置本地数据）；外观（浅色/深色主题分段）；关于 |
+| `#/settings` | 设置 | 核单台服务（监听 host / 端口、接口探测）；数据与配置（数据目录、支付宝 profile 目录、导出/导入配置、保存、重置本地数据）；外观（浅色/深色主题分段）；关于 |
 
 ## 状态管理与持久化
 
@@ -88,7 +99,7 @@ AI_px_catch_account_web/
 - 初始值来自 `hydrate()`（`src/lib/mock.js`）：优先读取 `localStorage['pxb_admin_v1']`（`{ savedAt, state }`），否则写入种子演示数据；并对旧存档做迁移（价目表旧数组 → GUI 结构；`poll.fetch_mode` 兼容；`lanes` 补默认；`_ui.loginSkip/loginTimeout` 补默认；账号展示字段 `loginAgeDays/riskCount` 兜底；赛马三个默认参 fixed 为 true 等）。
 - 改动即保存：`main.js` 里 `store.$subscribe(..., { deep: true })` → 防抖 400ms 调 `store.persist()`；需要立即落盘时用 `store.persistNow()`。
 - **主题**：`localStorage['pxb_theme']` + `<html data-theme="light|dark">`，`src/lib/core.js` 的 `applyTheme/setTheme/toggleTheme`；`index.html` 首屏内联脚本提前套用避免闪屏。
-- **API 基址**：`localStorage['pxb_api_base']`，同 `window.PXB_API_BASE` 兜底。
+- **API 基址**：固定为同源 `/api`，由登录服务转发。
 
 ### 领域动作（store）
 
@@ -143,9 +154,9 @@ AI_px_catch_account_web/
 
 ## 连通性测试（前端 ↔ runner API）
 
-> 前端只通过 HTTP 连 runner 起的 FastAPI（默认 `http://127.0.0.1:8770`）；桌面 GUI（`studio.py`）是本地窗口程序，不提供 HTTP。GUI 与 runner 通过 `config.yaml` / `data/` 共享配置，测试对象应是 runner API。
+> 服务端通过 HTTP 连 runner 起的 FastAPI（默认 `http://127.0.0.1:8770`）；桌面 GUI（`studio.py`）是本地窗口程序，不提供 HTTP。GUI 与 runner 通过 `config.yaml` / `data/` 共享配置，测试对象应是 runner API。
 >
-> `vite.config.js` 已配置 `/api` 代理（dev 8123 / preview 4173 → `127.0.0.1:8770`）。页面「设置 → 后端 API 基址」保持**留空**才会走同源代理；之前填过地址要先清空保存。
+> 开发和预览均经同源登录服务转发，浏览器不直接访问 runner。
 
 ### 第 1 步：假后端验证「页面 → 代理 → API」（不碰平台、不下单）
 
@@ -189,7 +200,7 @@ cd D:\Allprojects\AI_px_catch_account
 ### 第 4 步：上线前注意
 
 - 云端没有桌面 GUI（`--headless`）；`server.host` 保持 `127.0.0.1` 放反向代理后面
-- 生产建议 nginx 同源托管 `dist/` + `location /api { proxy_pass http://127.0.0.1:8770; }`
+- 生产建议 nginx 同源托管 `dist/` + `location /api/ { proxy_pass http://127.0.0.1:8780; proxy_set_header Host $http_host; }`
 - 已真实对接：状态轮询、暂停 / 恢复 / 启动 / 停止监控、配置读写、订单支付（`POST /api/pay/{oid}`）、手动下单（`POST /api/order/{pid}`，页面暂无入口）
 - 仍为本地 Mock：估价 / 价目表、账号与登录、钉钉设置与测试、模拟下单取链接、一键完整链路、预热会话池、probe、订单流水列表（本地种子数据）
-- `/api/*` 目前无鉴权，`/api/pay/{oid}` 是真扣款接口，上公网前必须加鉴权 / 内网限制
+- 不要直接暴露 runner 端口，使用同源登录服务并启用 HTTPS。

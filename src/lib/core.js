@@ -201,26 +201,13 @@ export function resetStore() {
   }
 }
 
-/* ---------------- API 适配层 ----------------
-   真实后端：同源（或 window.PXB_API_BASE）FastAPI
-   提供：/api/status /api/pause /api/resume /api/order/{pid} /api/pay/{oid}
-   其余扩展接口（/api/config /api/accounts ...）后端暂无 → 自动降级 Mock
-*/
+/* ---------------- 统一通过同源登录服务访问 API ---------------- */
 export const api = reactive({ online: false, lastProbe: 0, probing: false, lastError: '', lastErrorStatus: 0 })
-let apiBase = (typeof window !== 'undefined' && window.PXB_API_BASE) || ''
-apiBase = String(apiBase).replace(/\/$/, '')
-
-export function apiBaseGet() {
-  return apiBase
-}
-export function apiBaseSet(v) {
-  apiBase = String(v || '').replace(/\/$/, '')
-  return apiBase
-}
 export function http(method, path, body) {
   const opt = { method: method, headers: { 'Content-Type': 'application/json' }, cache: 'no-store' }
   if (body !== undefined) opt.body = JSON.stringify(body)
-  return fetch(apiBase + path, opt).then(async function (r) {
+  return fetch(path, opt).then(async function (r) {
+    if (r.headers.get('X-Session-Expired')) location.reload()
     if (!r.ok) {
       let msg = 'HTTP ' + r.status
       try {
