@@ -41,14 +41,14 @@ async function fixture(t, runner) {
   return { dir, request, login, admin: await login('admin'), reader: await login('user'), pass }
 }
 
-test('登录、退出、仅核单只读、修改用户凭据后旧会话失效', async t => {
+test('登录、退出、核单访问、修改用户凭据后旧会话失效', async t => {
   const { admin, reader, request, login, pass } = await fixture(t)
   await request('review', '', undefined, 401)
   await request('auth/login', '', { username: 'user', password: 'incorrect' }, 401)
   assert.equal((await request('auth/session', reader)).user.role, 'user')
   for (const path of ['admin/users', 'config', 'status', 'records/export'])
     await request(path, reader, undefined, 403)
-  for (const path of ['admin/users', 'review/update', 'review/operators', 'review/operators/delete'])
+  for (const path of ['review/operators', 'review/operators/delete'])
     await request(path, reader, {}, 403)
   const account = { username: '测试用户', password: pass, role: 'admin' }
   await request('admin/users', admin, account)
@@ -72,7 +72,7 @@ test('登录、退出、仅核单只读、修改用户凭据后旧会话失效',
   assert.equal((await request('auth/session', await login('owner', password))).user.role, 'admin')
 })
 
-test('演示核单全字段、重复修订、只读同步和版本冲突', async t => {
+test('演示核单全字段、重复修订、核单同步和版本冲突', async t => {
   const { admin, reader, request } = await fixture(t)
   const { source, records } = await request('review', admin)
   assert.equal(source, 'demo')
@@ -87,14 +87,52 @@ test('演示核单全字段、重复修订、只读同步和版本冲突', async
   await request('review/update', admin, input)
   await request('review/update', admin, input, 409)
   const result = (await request('review', reader)).records[0]
-  assert.deepEqual(result, { ...fields, id: row.id, version: 1 })
+  assert.deepEqual(result, { ...fields, id: row.id, version: 1, demoPassword: 'demo' })
   const saved = (await request('review', admin)).records[0]
   assert.equal(saved.demoPassword, 'demo')
   await request('review/update', admin, { ...saved, source, status: '待处理', operator: '' })
   assert.equal((await request('review', reader)).records[0].status, '待处理')
 })
 
-test('管理员修改或清空核单密码，普通用户不可见，修改备注不覆盖密码', async t => {
+test('普通用户可查看密码并仅处理待处理核单状态', async t => {
+  const { admin, reader, request } = await fixture(t)
+  const before = (await request('review', admin)).records[0]
+  await request('review/update', admin, {
+    ...before, source: 'demo', demoPassword: 'user-visible-secret', status: '待处理', operator: ''
+  })
+  const row = (await request('review', admin)).records[0]
+  assert.equal(row.status, '待处理')
+  const visible = (await request('review', reader)).records[0]
+  assert.equal(visible.demoPassword, 'user-visible-secret')
+  assert.equal(visible.version, row.version)
+
+  await request('review/update', reader, {
+    id: row.id, version: row.version, source: 'demo', status: '已成交', operator: '客服', price: 999
+  }, 403)
+  await request('review/update', reader, {
+    id: row.id, version: row.version, source: 'demo', status: '待处理', operator: '客服'
+  }, 400)
+  await request('review/update', reader, {
+    id: row.id, version: row.version, source: 'demo', status: '已成交', operator: ''
+  }, 400)
+  await request('review/update', reader, {
+    id: row.id, version: row.version, source: 'demo', status: '已成交', operator: '客服',
+    qq: '123456', note: '已联系'
+  })
+
+  const done = (await request('review', reader)).records[0]
+  assert.equal(done.status, '已成交')
+  assert.equal(done.operator, '客服')
+  assert.equal(done.qq, '123456')
+  assert.equal(done.note, '已联系')
+  await request('review/update', reader, {
+    id: row.id, version: done.version, source: 'demo', status: '交易中', operator: '客服'
+  }, 409)
+  await request('review/operators', reader, { name: '客服' }, 403)
+  await request('review/operators/delete', reader, { name: '客服' }, 403)
+})
+
+test('管理员修改或清空核单密码，普通用户可查看，修改备注不覆盖密码', async t => {
   const { request, dir, admin, reader } = await fixture(t)
   const first = async () => (await request('review', admin)).records[0]
   const save = async (changes, cookie = admin, expected = 200) => {
@@ -112,13 +150,49 @@ test('管理员修改或清空核单密码，普通用户不可见，修改备�
   db.close()
   assert.ok(!patch.includes(password.trim()))
   const visible = (await request('review', reader)).records[0]
-  for (const key of ['sealedPassword', 'demoPassword', 'account_password']) assert.ok(!(key in visible))
+  assert.equal(visible.demoPassword, password)
+  assert.ok(!('sealedPassword' in visible))
   await save({ account_password: '' })
   assert.ok(!(await first()).demoPassword)
   await save({ account: 'changed', account_password: 'new-value' })
   assert.equal((await first()).demoPassword, 'new-value')
   await save({ account: 'another' })
   assert.ok(!(await first()).demoPassword)
+})
+
+test('普通用户处理 runner 核单时仅回写状态', async t => {
+  const writes = []
+  const row = { id: 'r1', product: 'old', price: 88, time: 1000, updated: 1000, status: '待处理',
+    game: '三角洲行动', platform: '螃蟹', type: '个人号', account: 'sample', account_password: 'runner-secret',
+    title: '商品信息', operator: '', qq: '', note: '' }
+  const runner = await listen(t, async (req, res) => {
+    assert.equal(req.headers.cookie, undefined)
+    res.setHeader('content-type', 'application/json')
+    if (req.url === '/api/review') return res.end(JSON.stringify({ records: [row], operators: [] }))
+    assert.equal(req.url, '/api/review/update')
+    let data = ''
+    for await (const chunk of req) data += chunk
+    const parsed = JSON.parse(data)
+    writes.push(parsed)
+    Object.assign(row, parsed)
+    res.end('{"ok":true}')
+  })
+  const { reader, request } = await fixture(t, runner)
+  const { source, records } = await request('review', reader)
+  const current = records[0]
+  assert.equal(current.account_password, 'runner-secret')
+  await request('review/update', reader, {
+    id: current.id, version: current.version, source, status: '交易中', operator: '客服',
+    qq: '123456', note: '已联系'
+  })
+  assert.deepEqual(writes, [{ id: 'r1', status: '交易中', operator: '客服', qq: '123456', note: '已联系' }])
+  const saved = (await request('review', reader)).records[0]
+  assert.equal(saved.status, '交易中')
+  assert.equal(saved.qq, '123456')
+  assert.equal(saved.note, '已联系')
+  await request('review/update', reader, {
+    id: current.id, version: current.version + 1, source, status: '已成交', operator: '客服'
+  }, 409)
 })
 
 test('模拟 runner：仅首次处理回写核单，后续修订不改原流水', async t => {
@@ -148,7 +222,7 @@ test('模拟 runner：仅首次处理回写核单，后续修订不改原流水'
   assert.equal(row.account_password, 'demo-only')
   await request('review/update', admin, { ...next, source, status: '未成交', note: '更正' })
   const saved = (await request('review', reader)).records[0]
-  assert.ok(!('account_password' in saved))
+  assert.equal(saved.account_password, 'edited')
   assert.equal(saved.status, '未成交')
   assert.equal(saved.price, 99)
   assert.equal(row.price, 88)

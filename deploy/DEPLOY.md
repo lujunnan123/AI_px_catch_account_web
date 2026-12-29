@@ -213,7 +213,7 @@ rm -f /etc/nginx/sites-enabled/default
 nginx -t && systemctl reload nginx
 ```
 
-未登录时经 nginx 访问 `/api/status` 应返回 401。页面登录后管理员可访问全部功能，普通用户只能查看核单。
+未登录时经 nginx 访问 `/api/status` 应返回 401。页面登录后管理员可访问全部功能；普通用户可访问抢号核单，查看密码并处理待处理状态。
 
 ---
 

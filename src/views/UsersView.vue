@@ -66,7 +66,7 @@ async function save() {
           <tr v-for="user in users" :key="user.id">
             <td><b>{{ user.username }}</b> <small v-if="user.id === currentUser.id" class="dim">当前账号</small></td>
             <td><span class="badge" :class="{ acc: user.role === 'admin' }">{{ user.role === 'admin' ? '管理员' : '普通用户' }}</span></td>
-            <td>{{ user.role === 'admin' ? '全部页面 · 可管理用户与编辑核单' : '抢号核单 · 只读' }}</td>
+            <td>{{ user.role === 'admin' ? '全部页面 · 可管理用户与编辑核单' : '抢号核单 · 可查看密码与处理状态' }}</td>
             <td><button class="btn sm" @click="open(user)">编辑账号</button></td>
           </tr>
         </tbody>
@@ -87,7 +87,7 @@ async function save() {
           <input id="user-pass" v-model="draft.password" class="input" type="password" autocomplete="new-password"
             placeholder="8–128 位" minlength="8" maxlength="128" :required="!draft.id" />
         </div>
-        <div class="dim">{{ draft.id ? '保存后，此账号需要重新登录。' : '新增用户仅可查看抢号核单页面。' }}</div>
+        <div class="dim">{{ draft.id ? '保存后，此账号需要重新登录。' : '新增用户可访问抢号核单：查看密码、筛选并处理待处理状态。' }}</div>
         <div v-if="error" role="alert" style="color: var(--bad)">{{ error }}</div>
       </div>
       <div class="modal-foot">

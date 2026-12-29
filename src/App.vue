@@ -204,7 +204,7 @@ watch(
           </span>
           <span class="pill" :class="api.online ? 'acc' : ''">{{ api.online ? '后端已连接' : '离线演示' }}</span>
         </template>
-        <span class="pill identity" :title="currentUser.username">{{ currentUser.username }} · {{ isAdmin ? '管理员' : '只读' }}</span>
+        <span class="pill identity" :title="currentUser.username">{{ currentUser.username }} · {{ isAdmin ? '管理员' : '普通用户' }}</span>
         <button class="btn ghost sm" title="切换主题（浅色 / 深色）" @click="onToggleTheme">
           {{ isDark ? '☀️ 浅色' : '🌙 深色' }}
         </button>

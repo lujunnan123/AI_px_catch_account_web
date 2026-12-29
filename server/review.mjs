@@ -7,7 +7,7 @@ const textFields = { game: 64, platform: 32, type: 32, product: 128, order_id: 1
   account: 128, operator: 20, qq: 12, note: 200 }
 const required = ['game', 'platform', 'type', 'product']
 
-// 白名单输出，不向只读账号透传 runner 的额外字段。
+// 白名单输出；密码在登录鉴权后下发。不向客户端透传 runner 的额外字段。
 function project(row) {
   const out = { id: String(row.id || row.order_id || row.product), status: row.status || '待处理' }
   for (const key in textFields) out[key] = String(row[key] ?? '')
@@ -93,7 +93,7 @@ export function setupReview(db, { dir, runner, allowDemo, demo }) {
     return db.prepare('INSERT OR IGNORE INTO demo_operators VALUES (?)').run(name)
   }
 
-  async function list(admin) {
+  async function list() {
     const { source, records, operators } = await snapshot()
     const edits = new Map(db.prepare('SELECT * FROM revisions WHERE source=?').all(source).map(e => [e.id, e]))
     const rows = records.map(raw => {
@@ -102,7 +102,7 @@ export function setupReview(db, { dir, runner, allowDemo, demo }) {
       const { sealedPassword, demoPassword, ...fields } = edit ? JSON.parse(edit.patch) : {}
       Object.assign(row, fields)
       // undefined 表示从未编辑，null 表示已清空，不能再回退到上游旧密码。
-      if (admin && row.account) {
+      if (row.account) {
         const key = source === 'demo' ? 'demoPassword' : 'account_password'
         if (sealedPassword?.account === row.account) {
           row[key] = passwords.open(source, row.id, sealedPassword)
@@ -116,7 +116,7 @@ export function setupReview(db, { dir, runner, allowDemo, demo }) {
     return { ok: true, records: rows, operators, source }
   }
 
-  async function write(path, input) {
+  async function write(path, input, { onlyPending = false } = {}) {
     const { source, records } = await snapshot()
     if (input.source !== source) fail(409, '数据源已变化，请刷新后重试')
     if (path !== '/update') {
@@ -137,6 +137,7 @@ export function setupReview(db, { dir, runner, allowDemo, demo }) {
     if (busy.has(id) || input.version !== (edit?.version || 0)) fail(409, '该记录已更改，请关闭后重新编辑')
     const previous = edit ? JSON.parse(edit.patch) : {}
     const current = { ...row, ...previous }
+    if (onlyPending && current.status !== '待处理') fail(409, '该核单已处理')
     const patch = { ...previous, ...changes(input, current) }
     const { account, status, operator, qq, note } = { ...row, ...patch }
     const password = 'account_password' in input ? input.account_password
@@ -161,5 +162,27 @@ export function setupReview(db, { dir, runner, allowDemo, demo }) {
       busy.delete(id)
     }
   }
-  return { list, write }
+
+  // 普通用户只可把手头的待处理核单标记为三种处理结果，并填写操作人、QQ 和说明。
+  async function updateStatus(input) {
+    const allowed = new Set(['id', 'source', 'version', 'status', 'operator', 'qq', 'note'])
+    if (!input || typeof input !== 'object' || Array.isArray(input)) fail(400, '请求格式错误')
+    if (Object.keys(input).some(key => !allowed.has(key))) fail(403, '普通用户只能处理核单状态')
+    if (typeof input.id !== 'string' || !input.id) fail(400, '缺少核单编号')
+    if (typeof input.source !== 'string' || !input.source) fail(400, '缺少数据源')
+    if (!Number.isSafeInteger(input.version) || input.version < 0) fail(400, '版本号无效')
+    if (!['已成交', '交易中', '未成交'].includes(input.status)) fail(400, '状态无效')
+    if (typeof input.operator !== 'string') fail(400, '请填写操作人')
+    const operator = input.operator.trim()
+    if (!operator || operator.length > 20) fail(400, '请填写 1 至 20 字的操作人')
+    const patch = {
+      id: input.id, source: input.source, version: input.version,
+      status: input.status, operator
+    }
+    if ('qq' in input) patch.qq = input.qq
+    if ('note' in input) patch.note = input.note
+    return write('/update', patch, { onlyPending: true })
+  }
+
+  return { list, write, updateStatus }
 }

@@ -49,7 +49,18 @@ export function createGateway({
   const review = setupReview(db, { dir, runner, allowDemo, demo })
 
   async function handle(req, res, next) {
-    if (!req.url.startsWith('/api/')) return next ? next() : res.writeHead(404).end()
+   if (req.method === 'GET' && req.url.split('?')[0] === '/openapi.json') {
+	  res.setHeader('Content-Type', 'application/json; charset=utf-8')
+	  return res.end(JSON.stringify({
+		openapi: '3.0.0',
+		paths: {
+		  '/api/status': { get: {} },
+		  '/api/auth/session': { get: {} },
+		  '/api/auth/login': { post: {} },
+		  '/api/auth/logout': { post: {} }
+		}
+	  }))
+	}
     const path = req.url.split('?')[0]
     const get = req.method === 'GET'
     const post = req.method === 'POST'
@@ -73,12 +84,16 @@ export function createGateway({
         fail(401, '请重新登录')
       }
       const admin = user.role === 'admin'
-      if (get && path === '/api/review') return send(await review.list(admin))
+      if (get && path === '/api/review') return send(await review.list())
+      if (post && path === '/api/review/update') {
+        const body = await readJson(req)
+        return send(admin ? await review.write('/update', body) : await review.updateStatus(body))
+      }
       if (!admin) fail(403, '需要管理员权限')
       if (get && path === '/api/admin/users') return send({ users: auth.users() })
       const account = path.match(/^\/api\/admin\/users(?:\/([1-9]\d*))?$/)
       if (post && account) return send(await auth.saveUser(Number(account[1] || 0), await readJson(req)))
-      if (post && /^\/api\/review\/(update|operators|operators\/delete)$/.test(path))
+      if (post && /^\/api\/review\/(operators|operators\/delete)$/.test(path))
         return send(await review.write(path.slice('/api/review'.length), await readJson(req)))
       if (demo || /^\/api\/(auth|admin|review)(\/|$)/.test(path)) fail(404, '接口不存在')
       await proxy(req, res, runner)

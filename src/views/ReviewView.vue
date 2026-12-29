@@ -96,6 +96,14 @@ function resetFilters() {
 const saving = ref(false)
 const showPassword = ref(false)
 const error = ref('')
+const quickModal = ref(null)
+const quickRow = ref(null)
+const quickStatus = ref('')
+const quickOperator = ref('')
+const quickQq = ref('')
+const quickNote = ref('')
+const quickSaving = ref(false)
+const quickError = ref('')
 const dates = { time: '抢号时间', paid_at: '支付时间', updated: '更新时间' }
 const fields = [
   ['product', '商品编号', 128, true], ['order_id', '订单编号', 128],
@@ -147,6 +155,45 @@ async function save() {
   }
   modal.value?.close()
   toast(data.product + ' 已更新为「' + data.status + '」', 'ok')
+}
+
+function handleAction(row, nextStatus) {
+  if (isAdmin) return edit(row, nextStatus)
+  quickError.value = ''
+  quickRow.value = row
+  quickStatus.value = nextStatus
+  quickOperator.value = row.operator || operator.value || ''
+  quickQq.value = row.qq || ''
+  quickNote.value = row.note || ''
+  nextTick(() => quickModal.value?.showModal())
+}
+
+async function saveQuick() {
+  if (quickSaving.value || !quickRow.value) return
+  const name = quickOperator.value.trim()
+  if (!name) {
+    quickError.value = '请填写操作人'
+    return
+  }
+  if (name.length > 20) {
+    quickError.value = '操作人最多 20 字'
+    return
+  }
+  const row = quickRow.value
+  const nextStatus = quickStatus.value
+  quickSaving.value = true
+  quickError.value = ''
+  const r = await store.write('update', {
+    id: row.id, version: row.version, status: nextStatus, operator: name,
+    qq: quickQq.value.trim(), note: quickNote.value.trim()
+  })
+  quickSaving.value = false
+  if (!r.ok) {
+    quickError.value = r.msg || '核单处理失败'
+    return
+  }
+  quickModal.value?.close()
+  toast(row.product + ' 已更新为「' + nextStatus + '」', 'ok')
 }
 
 async function addOperator(target) {
@@ -225,6 +272,10 @@ function exportCsv() {
       <span class="flex1">点击「编辑」可修正任意状态的核单记录。修改只影响核单，不改变原始支付流水。</span>
       <button class="btn ghost sm icon-btn" aria-label="关闭提示" @click="hint = false">✕</button>
     </div>
+    <div v-if="!isAdmin && hint" class="row tip">
+      <span class="flex1">点击行尾的「成交 / 交易中 / 未成交」，可选择操作人、填写 QQ 和说明。</span>
+      <button class="btn ghost sm icon-btn" aria-label="关闭提示" @click="hint = false">✕</button>
+    </div>
 
     <div class="grid layout">
       <div class="list">
@@ -268,7 +319,7 @@ function exportCsv() {
             <thead><tr>
               <th>序号</th><th>游戏</th><th>账号</th><th class="type-col">类型</th><th class="product-col">商品编号</th><th>价格</th>
               <th>状态/结果</th><th>说明<span class="compact"> / QQ</span></th><th class="qq-col">QQ</th>
-              <th v-if="isAdmin">操作</th><th>时间</th><th class="operator-col">操作人</th>
+              <th>操作</th><th>时间</th><th class="operator-col">操作人</th>
             </tr></thead>
             <tbody>
               <tr v-for="(row, i) in visible" :key="row.id || row.product" :class="{ pending: row.status === '待处理' }">
@@ -279,7 +330,7 @@ function exportCsv() {
                 </td>
                 <td class="record-cell account">
                   <strong>{{ row.account || '—' }}</strong>
-                  <small>{{ isAdmin ? (row.account_password || row.demoPassword || '—') : '••••••' }}</small>
+                  <small>{{ row.account_password || row.demoPassword || '—' }}</small>
                 </td>
                 <td class="type-col"><span class="badge" :class="row.type === '个人号' ? 'acc' : 'vio'">{{ row.type }}</span></td>
                 <td class="mono product-col">{{ row.product }}</td>
@@ -291,11 +342,11 @@ function exportCsv() {
                 </td>
                 <td><div class="truncate note" :title="row.note">{{ row.note || '—' }}</div><small v-if="row.qq" class="compact">{{ row.qq }}</small></td>
                 <td class="qq-col">{{ row.qq || '—' }}</td>
-                <td v-if="isAdmin">
+                <td>
                   <div class="row nowrap gap-1">
-                    <button class="btn sm" :disabled="!!store.error" @click="edit(row)">编辑</button>
+                    <button v-if="isAdmin" class="btn sm" :disabled="!!store.error" @click="edit(row)">编辑</button>
                     <button v-for="action in row.status === '待处理' ? actions : []" :disabled="!!store.error" :key="action.status" class="btn sm" :class="action.cls"
-                      @click="edit(row, action.status)">{{ action.label }}</button>
+                      @click="handleAction(row, action.status)">{{ action.label }}</button>
                   </div>
                 </td>
                 <td>{{ fmtTime(row.time) }}<small>{{ dayKey(row.time) }}</small><small v-if="row.operator" class="compact truncate name" :title="row.operator">{{ row.operator }}</small></td>
@@ -385,6 +436,41 @@ function exportCsv() {
         </div>
       </form>
     </dialog>
+
+    <dialog v-if="!isAdmin" ref="quickModal" class="quick-dialog" aria-labelledby="quick-review-title"
+      @click.self="!quickSaving && quickModal.close()"
+      @cancel="quickSaving && $event.preventDefault()" @close="quickRow = null">
+      <form v-if="quickRow" class="modal" @submit.prevent="saveQuick">
+        <div class="modal-head">
+          <h3 id="quick-review-title">核单 · {{ quickRow.product }} · {{ quickStatus }}</h3>
+          <button type="button" class="btn ghost sm icon-btn" aria-label="关闭" :disabled="quickSaving" @click="quickModal.close()">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="dim wide">{{ quickRow.platform }} · {{ quickRow.game }}　{{ quickRow.account || '—' }}　¥{{ quickRow.price }}</div>
+          <div class="field">
+            <label for="quick-operator">操作人（必填）</label>
+            <div class="row gap-1 operator-row">
+              <input id="quick-operator" v-model.trim="quickOperator" class="input" list="review-operators"
+                placeholder="选择或输入操作人" maxlength="20" required autofocus />
+            </div>
+          </div>
+          <div class="field">
+            <label for="quick-qq">QQ</label>
+            <input id="quick-qq" v-model.trim="quickQq" class="input" inputmode="numeric"
+              placeholder="选填" maxlength="12" pattern="[0-9]{5,12}" title="请填写 5 至 12 位数字" />
+          </div>
+          <div class="field">
+            <label for="quick-note">说明 / 备注</label>
+            <textarea id="quick-note" v-model.trim="quickNote" class="textarea" placeholder="选填，最多 200 字" maxlength="200"></textarea>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <span class="error flex1" role="alert">{{ quickError }}</span>
+          <button type="button" class="btn" :disabled="quickSaving" @click="quickModal.close()">取消</button>
+          <button class="btn primary" :disabled="quickSaving">{{ quickSaving ? '提交中…' : '确认' + (quickStatus === '已成交' ? '成交' : quickStatus) }}</button>
+        </div>
+      </form>
+    </dialog>
   </div>
 </template>
 
@@ -446,6 +532,7 @@ dialog { background: transparent; padding: 0; border: 0; width: min(680px, 94vw)
 dialog::backdrop { background: color-mix(in srgb, var(--txt) 22%, transparent); backdrop-filter: blur(3px); }
 .modal-head h3 { margin: 0; }
 .modal { width: 100%; }
+.quick-dialog { width: min(420px, 94vw); }
 .modal-body { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); }
 .field { min-width: 0; }
 .wide { grid-column: 1 / -1; }
